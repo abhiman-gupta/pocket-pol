@@ -1,5 +1,5 @@
-import {palettes} from "./palettes.mjs?v=56";
-import {clamp} from "./scene.mjs?v=56";
+import {palettes} from "./palettes.mjs?v=57";
+import {clamp} from "./scene.mjs?v=57";
 
 export const filters = {
   rgbIntensity:{title:"RGB Intensity",exposure:true,rgb:true,hint:"Total light reaching the camera, shown in color from the red, green, and blue channels."},
@@ -48,6 +48,65 @@ function srgb(value) {
   return x<=.0031308 ? x*12.92 : 1.055*x**(1/2.4)-.055;
 }
 
+// log1p preserves narrow intervals; separate logarithms handle ratios too large to represent.
+function logRatio(high,low) {
+  const increase = (high-low)/low;
+  return Number.isFinite(increase) ? Math.log1p(increase) : Math.log(high)-Math.log(low);
+}
+
+function scalePosition(minimum,maximum,log) {
+  const span = maximum-minimum;
+  if (!log) return value => clamp((value-minimum)/span,0,1);
+  if (minimum<=0) {
+    // Work in fractions of the span so the three-decade floor cannot underflow.
+    return value => 1+Math.log10(clamp((value-minimum)/span,.001,1))/3;
+  }
+  const width = logRatio(maximum,minimum);
+  return value => logRatio(clamp(value,minimum,maximum),minimum)/width;
+}
+
+function tickLabel(value,spacing) {
+  const digits = clamp(1+Math.ceil(Math.log10(Math.abs(value))-Math.log10(spacing)),3,17);
+  const rounded = Number(value.toPrecision(digits));
+  return String(Number.isFinite(rounded) ? rounded : value).replaceAll("-","−");
+}
+
+export function colorbarTicks({filter,log,minimum,maximum}) {
+  const span = maximum-minimum;
+  const spacing = Math.max(span/2,Number.MIN_VALUE);
+  const endpoint = (position,value) => ({position,label:tickLabel(value,spacing)});
+  if (!(log && filters[filter].log)) {
+    const middle = minimum+span/2;
+    const ticks = [endpoint(0,minimum)];
+    if (middle>minimum && middle<maximum) ticks.push(endpoint(.5,middle));
+    ticks.push(endpoint(1,maximum));
+    return ticks;
+  }
+  const shifted = minimum<=0;
+  const lastLog = Math.log10(shifted ? span : maximum);
+  const firstLog = shifted ? lastLog-3 : Math.log10(minimum);
+  const first = Math.ceil(firstLog-1e-9), last = Math.floor(lastLog+1e-9);
+  const step = Math.max(1,Math.ceil((last-first+1)/6));
+  const scale = scalePosition(minimum,maximum,true);
+  const ticks = [];
+  for (let k=first; k<=last; k+=step) {
+    const decade = 10**k;
+    if (!shifted && (decade<minimum || decade>maximum)) continue;
+    const position = shifted ? clamp(1+(k-lastLog)/3,0,1) : scale(decade);
+    if (minimum<0) {
+      const label = tickLabel(minimum+decade,Math.max(decade,Number.MIN_VALUE));
+      if (label!==ticks.at(-1)?.label) ticks.push({position,label});
+    } else {
+      ticks.push({position,exponent:k});
+    }
+  }
+  if (ticks.length<2) {
+    const ends = [endpoint(0,shifted ? minimum+span*.001 : minimum),endpoint(1,maximum)];
+    for (const end of ends) if (!ticks.some(tick => Math.abs(tick.position-end.position)<.08)) ticks.push(end);
+  }
+  return ticks;
+}
+
 export function displayPixels(frame,display) {
   const {size,channels,pixels} = frame;
   const {filter,channel,exposure,angle,minimum,maximum,map,log} = display;
@@ -56,8 +115,7 @@ export function displayPixels(frame,display) {
   const cosine = Math.cos(angle*Math.PI/90);
   const sine = Math.sin(angle*Math.PI/90);
   const palette = palettes[map];
-  const span = maximum-minimum;
-  const floor = span*1e-3;
+  const position = scalePosition(minimum,maximum,log && spec.log);
   const result = new Uint8ClampedArray(size*size*4);
   // The RGB view combines the channels' Stokes parameters with luminance weights for scalar filters.
   const luminance = channel === "rgb" && channels === 3;
@@ -82,13 +140,7 @@ export function displayPixels(frame,display) {
       value = scalar(pixels,base+index*4,filter,cosine,sine)*gain;
     }
     if (!Number.isFinite(value)) continue;
-    let position = (value-minimum)/span;
-    if (log && spec.log) {
-      position = minimum>0
-        ? Math.log(Math.max(value,minimum)/minimum)/Math.log(maximum/minimum)
-        : Math.log(Math.max(value-minimum,floor)/floor)/Math.log(span/floor);
-    }
-    const entry = clamp(position,0,1)*(palette.length-1);
+    const entry = position(value)*(palette.length-1);
     const lower = Math.floor(entry);
     const upper = Math.min(lower+1,palette.length-1);
     for (let c=0; c<3; c++) result[output+c] = 255*(palette[lower][c]+(entry-lower)*(palette[upper][c]-palette[lower][c]));

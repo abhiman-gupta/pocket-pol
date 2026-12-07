@@ -1,7 +1,7 @@
-import {makeScene} from "./scene.mjs?v=56";
+import {makeScene} from "./scene.mjs?v=57";
 
 async function browserShader() {
-  const response = await fetch(new URL("./trace.wgsl?v=56",import.meta.url));
+  const response = await fetch(new URL("./trace.wgsl?v=57",import.meta.url));
   if (!response.ok) throw new Error("Could not load the WebGPU shader");
   return response.text();
 }

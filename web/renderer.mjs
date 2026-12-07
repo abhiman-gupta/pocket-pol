@@ -1,5 +1,5 @@
-import {add,sub,scale,dot,cross,unit,makeScene} from "./scene.mjs?v=56";
-import {jarecki,applyMatrix,product,identity,emitted,sensorStokes} from "./polarization.mjs?v=56";
+import {add,sub,scale,dot,cross,unit,makeScene} from "./scene.mjs?v=57";
+import {jarecki,applyMatrix,product,identity,emitted,sensorStokes} from "./polarization.mjs?v=57";
 
 const EPS = .0001;
 const PI = Math.PI;
@@ -136,8 +136,11 @@ export class Estimate {
       return (state>>>8)/16777216;
     };
     for (let sample=first; sample<first+count; sample++) {
+      // Key the hashed sample separately so neighboring seeds do not share successive paths.
+      const sampleHash = pcgHash(sample);
+      const sampleKey = this.seed === 0 ? sampleHash : pcgHash(sampleHash ^ this.seed);
       for (let pixel=this.firstPixel; pixel<this.lastPixel; pixel++) {
-        state = pcgHash(pixel+pcgHash(sample+this.seed));
+        state = pcgHash(pixel+sampleKey);
         const u = (2*((pixel%size+random())/size)-1)*halfHeight;
         const v = (1-2*((Math.floor(pixel/size)+random())/size))*halfHeight;
         const ray = unit(add(forward,add(scale(right,u),scale(up,v))));

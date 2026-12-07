@@ -175,13 +175,14 @@ h1, h2, h3, dl, dd, p { margin: 0; }
 }
 .colorbar.off { visibility: hidden; opacity: 0; }
 #barGradient { box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%); }
-.bar-ticks { position: relative; min-width: 3em; }
+.bar-ticks { position: relative; display: grid; min-width: 3em; }
 .bar-ticks output {
-  position: absolute;
-  left: 0;
-  bottom: var(--at);
+  grid-area: 1 / 1;
+  align-self: start;
+  position: relative;
+  top: calc(100% - var(--at));
   padding-left: 6px;
-  transform: translateY(50%);
+  transform: translateY(-50%);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -760,8 +761,8 @@ dt, .hint { color: var(--muted); }
   .figure { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .colorbar { grid-template-columns: none; grid-template-rows: 10px auto auto; gap: 4px; padding: 0; }
   .bar-ticks { min-width: 0; height: 1.9em; }
-  .bar-ticks output { top: 0; bottom: auto; left: var(--at); padding: 7px 0 0; transform: translateX(-50%); }
-  .bar-ticks output::before { left: 50%; top: -4px; width: 0; height: 7px; border-top: 0; border-left: 1px solid var(--faint); }
+  .bar-ticks output { position: absolute; top: 0; left: var(--at); padding: 7px 0 0; transform: translateX(calc(0% - var(--at))); }
+  .bar-ticks output::before { left: var(--at); top: -4px; width: 0; height: 7px; border-top: 0; border-left: 1px solid var(--faint); }
   .bar-title { writing-mode: horizontal-tb; transform: none; font-size: .75rem; }
   /* Only reserve room under the image when a colorbar is actually shown. */
   .colorbar.off { display: none; }

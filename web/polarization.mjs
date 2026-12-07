@@ -1,5 +1,5 @@
 // Browser adaptation of Pollia's Jarecki model and Stokes conventions.
-import {add,sub,scale,dot,cross,unit} from "./scene.mjs?v=56";
+import {add,sub,scale,dot,cross,unit} from "./scene.mjs?v=57";
 
 export const identity = Array.from({length:16},(_,i) => i%5 === 0 ? 1 : 0);
 const depolarizer = [1,...Array(15).fill(0)];
@@ -99,10 +99,11 @@ export function emitted([dop,angle,ellipticity],forward,normal) {
     cross(cross(normal,horizontal),forward));
   const target = basis(forward);
   const theta = Math.atan2(dot(forward,cross(axis,target)),dot(axis,target));
-  const chi = Math.atan(ellipticity);
+  // Ellipticity is tan(chi). The double-angle identities give exactly zero linear light at ±1.
+  const e2 = ellipticity*ellipticity;
   const psi = 2*(angle*Math.PI/180-theta);
-  const linear = dop*Math.cos(2*chi);
-  return [1,linear*Math.cos(psi),linear*Math.sin(psi),dop*Math.sin(2*chi)];
+  const linear = dop*(1-e2)/(1+e2);
+  return [1,linear*Math.cos(psi),linear*Math.sin(psi),dop*2*ellipticity/(1+e2)];
 }
 
 export function sensorStokes(value,ray,up) {

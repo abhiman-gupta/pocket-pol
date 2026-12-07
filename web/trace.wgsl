@@ -177,10 +177,10 @@ fn emitted(forward: vec3f,normal: vec3f) -> vec4f {
     dot(projection,projection)>1e-10));
   let reference_axis = basis(forward);
   let theta = atan2(dot(forward,cross(axis,reference_axis)),dot(axis,reference_axis));
-  let chi = atan(source.z);
+  let e2 = source.z*source.z;
   let psi = 2*(source.y*pi/180-theta);
-  let linear = source.x*cos(2*chi);
-  return vec4f(1,linear*cos(psi),linear*sin(psi),source.x*sin(2*chi));
+  let linear = source.x*(1-e2)/(1+e2);
+  return vec4f(1,linear*cos(psi),linear*sin(psi),source.x*2*source.z/(1+e2));
 }
 fn mis(a: f32,b: f32) -> f32 { return a*a/(a*a+b*b); }
 
@@ -270,7 +270,9 @@ fn render(@builtin(global_invocation_id) id: vec3u) {
   for (var c=0u; c<channels; c++) { total[c] = accumulation[offset+c]; }
   for (var i=0u; i<pass_info.y; i++) {
     let sample = pass_info.x+i;
-    var rng = pcg_hash(index + pcg_hash(sample + pass_info.z));
+    var sample_key = pcg_hash(sample);
+    if (pass_info.z != 0u) { sample_key = pcg_hash(sample_key ^ pass_info.z); }
+    var rng = pcg_hash(index + sample_key);
     let size_f = f32(size);
     let u = (2*((f32(id.x)+random(&rng))/size_f)-1)*params.eye.w;
     let v = (1-2*((f32(id.y)+random(&rng))/size_f))*params.eye.w;

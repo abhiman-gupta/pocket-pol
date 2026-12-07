@@ -1,12 +1,12 @@
-import {clamp,defaultScene} from "./scene.mjs?v=56";
-import {channelNames,colorbar,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=56";
-import {setupExport} from "./export.mjs?v=56";
+import {clamp,defaultScene} from "./scene.mjs?v=57";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=57";
+import {setupExport} from "./export.mjs?v=57";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=56",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=57",import.meta.url);
 const worker = new Worker(workerUrl,{type:"module"});
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
@@ -20,7 +20,6 @@ let previewRequest;
 let running = false;
 let stopping = false;
 let requested = 0;
-let lastRemaining = 0;
 let drag;
 let yaw = defaultScene.yaw;
 let pitch = defaultScene.pitch;
@@ -223,36 +222,6 @@ function updateLogSuggestion() {
   }
 }
 
-const plain = value => Number(value.toPrecision(3)).toString().replace("-","−");
-// Power-of-ten labels are built as DOM nodes ("10" plus a superscript), never parsed as HTML.
-const power = k => {
-  const exponent = document.createElement("sup");
-  exponent.textContent = String(k).replace("-","−");
-  return ["10",exponent];
-};
-// Linear colorbars mark the ends and middle. Log colorbars mark each power of ten.
-function colorbarTicks(spec) {
-  const {minimum,maximum} = display;
-  const span = maximum-minimum;
-  if (!(display.log && spec.log)) return [[0,plain(minimum)],[.5,plain(minimum+span/2)],[1,plain(maximum)]];
-  const shifted = minimum<=0;
-  const low = shifted ? span*1e-3 : minimum;
-  const high = shifted ? span : maximum;
-  const first = Math.ceil(Math.log10(low)-1e-9), last = Math.floor(Math.log10(high)+1e-9);
-  const step = Math.max(1,Math.ceil((last-first+1)/6));
-  const ticks = [];
-  for (let k=first; k<=last; k+=step) {
-    const label = shifted && minimum!==0 ? plain(minimum+10**k) : power(k);
-    ticks.push([Math.log(10**k/low)/Math.log(high/low),label]);
-  }
-  // A narrow range may hold one power of ten or none, so label its ends as well.
-  if (ticks.length<2) {
-    const ends = [[0,plain(shifted ? minimum+low : low)],[1,plain(maximum)]];
-    for (const end of ends) if (!ticks.some(([at]) => Math.abs(at-end[0])<.08)) ticks.push(end);
-  }
-  return ticks;
-}
-
 function draw() {
   const image = previewFrame ?? frame;
   const spec = filters[display.filter];
@@ -269,10 +238,15 @@ function draw() {
   el("colorbar").setAttribute("aria-hidden",String(!showBar));
   if (showBar) {
     el("barTitle").textContent = spec.title+(image.channels===3 && display.channel!=="rgb" ? " ("+channelNames[display.channel]+" Channel)" : "");
-    el("barTicks").replaceChildren(...colorbarTicks(spec).map(([position,label]) => {
+    el("barTicks").replaceChildren(...colorbarTicks(display).map(({position,label,exponent}) => {
       const tick = document.createElement("output");
       tick.style.setProperty("--at",position*100+"%");
-      tick.append(...(Array.isArray(label) ? label : [label]));
+      if (exponent===undefined) tick.textContent = label;
+      else {
+        const sup = document.createElement("sup");
+        sup.textContent = String(exponent).replace("-","−");
+        tick.append("10",sup);
+      }
       return tick;
     }));
     // Phones lay the colorbar under the image, so its gradient runs left to right.
@@ -295,8 +269,6 @@ function begin() {
   const settings = readSettings();
   frame = undefined;
   previewFrame = undefined;
-  lastRemaining = requested;
-  timing = {ms:0,samples:0,batches:0};
   el("completed").textContent = "0 SPP";
   for (const id of ["batch","delivery","dimensions","backend"]) el(id).textContent = "—";
   updateFilterOptions();
@@ -363,14 +335,23 @@ worker.onmessage = ({data}) => {
     if (!stopping) return;
     running = stopping = false;
     if (drag?.moved) setStatus(drag.slider ? "Light preview" : "Camera preview");
-    else setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested));
+    else {
+      setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested));
+      if (!frame && !cameraRenderPending) {
+        context.clearRect(0,0,canvas.width,canvas.height);
+        draw();
+      }
+    }
     advanceCameraRender();
     return;
   }
   const first = !frame;
+  const count = data.frame.samples-(frame?.samples ?? 0);
   frame = data.frame;
-  const count = lastRemaining-data.remaining;
-  lastRemaining = data.remaining;
+  if (first || timing.backend!==data.backend) {
+    timing = {backend:data.backend,ms:0,samples:0,batches:0};
+    if (speed?.backend!==data.backend) speed = undefined;
+  }
   // Skip the first batch, which includes pipeline setup, unless it is the only one.
   timing.batches++;
   if (timing.batches>1 || !data.remaining) {
@@ -439,17 +420,21 @@ function stepDepth(delta) {
 el("depthDown").addEventListener("click",() => stepDepth(-1));
 el("depthUp").addEventListener("click",() => stepDepth(1));
 
+function finishSlider(event) {
+  if (drag?.slider!==event.currentTarget) return;
+  drag = undefined;
+  renderCamera();
+}
+
 for (const [id,{field}] of Object.entries(controls)) {
   field.addEventListener("input",() => {
     updateSlider(id);
-    if (sceneSliders.includes(id)) previewSlider();
+    if (sceneSliders.includes(id)) previewSlider(field);
   });
-  // Releasing a scene slider (or each arrow-key step) starts the full render.
-  if (sceneSliders.includes(id)) field.addEventListener("change",() => {
-    if (!drag?.slider) return;
-    drag = undefined;
-    renderCamera();
-  });
+  // A drag that ends at the initial value can release without a change event.
+  if (sceneSliders.includes(id)) {
+    for (const type of ["change","pointerup","pointercancel"]) field.addEventListener(type,finishSlider);
+  }
 }
 el("filter").addEventListener("change",() => {
   filterMemory = undefined;
@@ -514,10 +499,10 @@ function advanceCameraRender() {
 }
 
 // Light and camera sliders preview live like orbiting: low-resolution single-sample frames while moving.
-function previewSlider() {
+function previewSlider(field) {
   if (drag && !drag.slider) return;
   if (!drag) {
-    drag = {slider:true,moved:true};
+    drag = {slider:field,moved:true};
     cameraRenderPending = false;
     stop();
     setStatus("Preview");

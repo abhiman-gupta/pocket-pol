@@ -46,7 +46,7 @@ GitHub Pages serves the public app at [pocket-pol.abhimangupta.com](https://pock
 Every relative module import, the worker and shader URLs, and the stylesheet and script links in `index.html` and `credits.html` share one `?v=` cache-busting number. Raise it everywhere at once before publishing a change:
 
 ```sh
-perl -pi -e 's/\?v=\d+/?v=57/g' web/*.mjs web/*.html
+perl -pi -e 's/\?v=\d+/?v=58/g' web/*.mjs web/*.html
 ```
 
 Both pages carry a Content Security Policy that allows only the site's own scripts, workers, and shader fetches, plus Google Fonts for the stylesheet and font files. Update it if the app starts loading anything from another origin.

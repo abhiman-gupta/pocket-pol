@@ -28,8 +28,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400..700&display=swap">
-  <link rel="stylesheet" href="./style.css?v=56">
-  <script type="module" src="./app.mjs?v=56"></script>
+  <link rel="stylesheet" href="./style.css?v=57">
+  <script type="module" src="./app.mjs?v=57"></script>
 </head>
 <body>
   <main class="window">
@@ -182,9 +182,9 @@
       </dl>
       <dl id="filterHelp" class="help-list" hidden></dl>
       <dl id="depthHelp" class="help-list" hidden>
-        <dt>Max path depth</dt><dd>The most surfaces a ray of light may bounce off on its way from the light source to the camera. Each bounce can change the light's polarization through the Mueller matrix of the surface it hits.</dd>
-        <dt>Low depth (1–2)</dt><dd>Depth 1 shows only the light source itself, and depth 2 adds direct lighting: surfaces lit straight from the lamp, with hard shadows and no color bleeding.</dd>
-        <dt>Higher depth (3 and up)</dt><dd>Adds indirect light that bounces between walls: softer shadows, red and green light spilling onto the white surfaces, and polarization patterns built up over several reflections. Renders take longer as depth grows, and the image changes less after a few bounces.</dd>
+        <dt>Max path depth</dt><dd>Sets how many reflections can contribute to the image. A path of depth 3 can reflect off two surfaces between the lamp and the camera. Each reflection can change the light's polarization.</dd>
+        <dt>Low depth (1–2)</dt><dd>Depth 1 shows the lamp itself. Depth 2 also shows surfaces lit directly by the rectangular lamp. Shadow edges can be soft where an object hides only part of the lamp.</dd>
+        <dt>Higher depth (3 and up)</dt><dd>Light can also reach a surface after reflecting off another one. Look for red or green light from the walls on nearby white surfaces. Additional reflections can change the polarization and take longer to render.</dd>
       </dl>
     </div>
   </dialog>

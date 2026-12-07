@@ -1,9 +1,9 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=56";
-import {exportChannels} from "./renderer.mjs?v=56";
-import {zipFiles} from "./files.mjs?v=56";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=57";
+import {exportChannels} from "./renderer.mjs?v=57";
+import {zipFiles} from "./files.mjs?v=57";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
@@ -114,12 +114,25 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     context.putImageData(new ImageData(displayPixels(frame,getDisplay()),frame.size,frame.size),0,0);
   }
 
+  function showError(message) {
+    Object.assign(job,{running:false,stopping:false,error:"Export failed: "+message});
+    updateControls();
+  }
+
+  function workerFailed(error) {
+    if (worker) {
+      worker.onmessage = worker.onerror = null;
+      worker.terminate();
+      worker = undefined;
+    }
+    showError(error.message || "Could not start the export worker.");
+  }
+
   function onMessage({data}) {
     if (!job) return;
     if (data.type === "fallback") {job.cpu = true; updateControls(); return;}
     if (data.type === "error") {
-      Object.assign(job,{running:false,stopping:false,error:"Export failed: "+data.message});
-      updateControls();
+      showError(data.message);
       return;
     }
     if (data.type === "stopped") {
@@ -145,18 +158,22 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     }
     const requested = spp.valueAsNumber;
     if (!spp.validity.valid || !Number.isInteger(requested)) return;
-    if (!worker) {
-      worker = new Worker(workerUrl,{type:"module"});
-      worker.onmessage = onMessage;
-      worker.onerror = event => onMessage({data:{type:"error",message:event.message || "Could not start the export worker."}});
-    }
     job = {settings:readSettings(),requested,running:true,started:performance.now()};
     el("exportProgress").value = 0;
     context.fillStyle = "#0b0b0a";
     context.fillRect(0,0,canvas.width,canvas.height);
     updateSummary();
     updateControls();
-    worker.postMessage({type:"fresh",settings:job.settings,samples:requested,forceCpu:getForceCpu()});
+    try {
+      if (!worker) {
+        worker = new Worker(workerUrl,{type:"module"});
+        worker.onmessage = onMessage;
+        worker.onerror = workerFailed;
+      }
+      worker.postMessage({type:"fresh",settings:job.settings,samples:requested,forceCpu:getForceCpu()});
+    } catch (error) {
+      workerFailed(error);
+    }
   }
 
   function baseName() {
@@ -181,10 +198,11 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
   el("downloadPng").addEventListener("click",() => {
     const display = getDisplay();
     const view = filters[display.filter].rgb ? "rgb" : channelNames[display.channel].toLowerCase();
+    const name = baseName()+"-"+display.filter+"-"+view+".png";
     const off = document.createElement("canvas");
     off.width = off.height = job.frame.size;
     off.getContext("2d").putImageData(new ImageData(displayPixels(job.frame,display),job.frame.size,job.frame.size),0,0);
-    off.toBlob(blob => save(blob,baseName()+"-"+display.filter+"-"+view+".png"),"image/png");
+    off.toBlob(blob => save(blob,name),"image/png");
   });
   el("downloadStokes").addEventListener("click",() => {
     const {bytes,metadata} = exportChannels(job.frame);
