@@ -1,12 +1,12 @@
-import {clamp,defaultScene} from "./scene.mjs?v=58";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=58";
-import {setupExport} from "./export.mjs?v=58";
+import {clamp,defaultScene} from "./scene.mjs?v=59";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=59";
+import {setupExport} from "./export.mjs?v=59";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=58",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=59",import.meta.url);
 let worker;
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
@@ -212,9 +212,8 @@ function dopPercentile(image,channel) {
 function updateLogSuggestion() {
   const note = el("logSuggestion");
   if (display.filter !== "dop" || display.log || !frame) {note.hidden = true; return;}
-  const key = frame.samples+":"+display.channel;
-  if (suggestionCache?.frame !== frame || suggestionCache.key !== key) {
-    suggestionCache = {frame,key,value:dopPercentile(frame,display.channel)};
+  if (suggestionCache?.channel!==display.channel) {
+    suggestionCache = {channel:display.channel,value:dopPercentile(frame,display.channel)};
   }
   const value = suggestionCache.value;
   const low = Number.isFinite(value) && value < .25;
@@ -288,8 +287,13 @@ function draw() {
 
 function begin() {
   if (running) return;
-  requested = el("spp").valueAsNumber;
-  if (!Number.isInteger(requested) || !el("spp").validity.valid) {updateButtons(); return;}
+  const spp = el("spp");
+  if (!Number.isInteger(spp.valueAsNumber) || !spp.validity.valid) {
+    showStopped();
+    updateButtons();
+    return;
+  }
+  requested = spp.valueAsNumber;
   const settings = readSettings();
   frame = undefined;
   previewFrame = undefined;
@@ -393,6 +397,8 @@ function onWorkerMessage({data}) {
   const first = !frame;
   const count = data.frame.samples-(frame?.samples ?? 0);
   frame = data.frame;
+  // Percentiles belong to the current film. Cache only the number and its channel.
+  suggestionCache = undefined;
   if (first || timing.backend!==data.backend) {
     timing = {backend:data.backend,ms:0,samples:0,batches:0};
     if (speed && speed.backend!==data.backend) setSpeed(undefined);
@@ -423,7 +429,8 @@ function onWorkerMessage({data}) {
 }
 
 function showStopped() {
-  setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested));
+  setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested || undefined));
+  updateLogSuggestion();
   if (!frame) context.clearRect(0,0,canvas.width,canvas.height);
   draw();
 }
@@ -552,7 +559,6 @@ function advanceCameraRender() {
       previewFrame = undefined;
       updateButtons();
       begin();
-      if (!running) draw();
       return;
     }
   }

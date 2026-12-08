@@ -1,10 +1,14 @@
 import {availableParallelism} from "node:os";
 import {readFile} from "node:fs/promises";
 import {Worker,isMainThread,parentPort,workerData} from "node:worker_threads";
-import {Estimate} from "./renderer.mjs?v=58";
-import {openGpu} from "./gpu.mjs?v=58";
+import {Estimate} from "./renderer.mjs?v=59";
+import {openGpu} from "./gpu.mjs?v=59";
 
 export const defaultWorkers = Math.min(8,availableParallelism());
+
+// A module entry supplied as text also works when the caller selected --input-type for stdin or -e.
+// Node can inherit the caller's remaining runtime flags without passing a file entry to that option.
+const tileEntry = new URL("data:text/javascript,"+encodeURIComponent("import "+JSON.stringify(import.meta.url)));
 
 export async function renderHeadlessGpu(settings,seed,target,onProgress) {
   let dawn;
@@ -53,7 +57,7 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
   try {
     const frames = await Promise.all(Array.from({length:workers},(_,i) => new Promise((resolve,reject) => {
       const rows = [Math.floor(i*settings.size/workers),Math.floor((i+1)*settings.size/workers)];
-      const child = new Worker(new URL(import.meta.url),{workerData:{settings,seed,target,rows}});
+      const child = new Worker(tileEntry,{workerData:{tileModule:import.meta.url,settings,seed,target,rows}});
       children.push(child);
       child.on("message",message => {
         if (message.frame) {
@@ -83,7 +87,7 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
   }
 }
 
-if (!isMainThread) {
+if (!isMainThread && workerData?.tileModule===import.meta.url) {
   const {settings,seed,target,rows} = workerData;
   const frame = renderTile(settings,seed,target,rows,samples => parentPort.postMessage({samples}));
   parentPort.postMessage({frame},[frame.pixels.buffer]);

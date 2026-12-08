@@ -43,13 +43,13 @@ for (const [label,overrides] of Object.entries(cases)) {
   const gpu = await renderHeadlessGpu(settings,seed,spp,() => {});
   if (!gpu) throw new Error("WebGPU unavailable: install the optional webgpu package (see the header).");
   const gpuMs = performance.now()-t;
-  validateFilm(gpu,label+" GPU");
+  validateFilm(gpu,label+" GPU",settings,spp);
   t = performance.now();
   const cpu = await renderHeadless(settings,seed,spp,defaultWorkers,() => {});
   const cpuMs = performance.now()-t;
-  validateFilm(cpu,label+" CPU");
+  validateFilm(cpu,label+" CPU",settings,spp);
   const ref = await renderHeadlessGpu(settings,99,refSpp,() => {});
-  validateFilm(ref,label+" reference");
+  validateFilm(ref,label+" reference",settings,refSpp);
   console.log(`\n## ${label} — ${size}×${size}, ${spp} SPP, seed ${seed}`);
   console.log(`GPU ${gpuMs.toFixed(0)} ms · CPU (${defaultWorkers} workers) ${cpuMs.toFixed(0)} ms`);
   console.log("Stokes | mean CPU | mean GPU | max |CPU−GPU| | mean |CPU−GPU| | max diff / ref peak | mean MC noise vs 4096-SPP ref");

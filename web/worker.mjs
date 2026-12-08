@@ -1,5 +1,5 @@
-import {Estimate} from "./renderer.mjs?v=58";
-import {openGpu} from "./gpu.mjs?v=58";
+import {Estimate} from "./renderer.mjs?v=59";
+import {openGpu} from "./gpu.mjs?v=59";
 
 let gpu;
 let fallbackReason;

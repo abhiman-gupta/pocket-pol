@@ -10,6 +10,7 @@ function exportWindow(t,getSpeed = () => undefined) {
   const downloads = [];
   const pendingPngs = [];
   const display = displayDefaults("intensity");
+  const settings = {...defaultScene};
 
   function element(tag) {
     const events = new Map();
@@ -20,7 +21,12 @@ function exportWindow(t,getSpeed = () => undefined) {
         if (tag === "a") downloads.push(this.download);
         else events.get("click")();
       },
-      append(){}, remove(){}, replaceChildren(){},
+      children:[],
+      append(...nodes) {this.children.push(...nodes);},
+      replaceChildren(...nodes) {this.children = nodes;},
+      remove(){},
+      showModal() {this.open = true;},
+      close() {this.open = false;},
       getContext:() => ({fillRect(){},putImageData(){}}),
       toBlob:callback => pendingPngs.push(callback),
     };
@@ -34,9 +40,12 @@ function exportWindow(t,getSpeed = () => undefined) {
     constructor() {workers.push(this);}
     postMessage(message) {this.lastMessage = message;}
     terminate() {this.terminated = true;}
-    finish(samples) {
+    frame(samples,remaining,backend,renderMs) {
       const frame = {samples,size:1,channels:3,pixels:new Float32Array(12)};
-      this.onmessage({data:{type:"frame",remaining:0,frame}});
+      this.onmessage({data:{type:"frame",remaining,frame,backend,renderMs}});
+    }
+    finish(samples) {
+      this.frame(samples,0,"WebGPU",20);
     }
   }
   const globals = {
@@ -51,9 +60,9 @@ function exportWindow(t,getSpeed = () => undefined) {
       else delete globalThis[name];
     });
   }
-  const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => defaultScene,
+  const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => ({...settings}),
     getDisplay:() => display,getSpeed,getForceCpu:() => false});
-  return {get,workers,downloads,pendingPngs,display,refreshEstimate};
+  return {get,workers,downloads,pendingPngs,display,settings,refreshEstimate};
 }
 
 test("an open export window updates as viewer timings become available and change backend",t => {
@@ -71,6 +80,50 @@ test("an open export window updates as viewer timings become available and chang
   speed = {backend:"CPU",msPerSample:1500};
   refreshEstimate();
   assert.match(estimate.textContent,/3 s on this device \(CPU renderer\)/);
+});
+
+test("export fallback drops GPU timings and estimates only newly rendered CPU samples",t => {
+  const {get,workers,refreshEstimate} = exportWindow(t,() => ({backend:"WebGPU",msPerSample:10}));
+  get("exportSpp").valueAsNumber = 16;
+  get("exportOpen").click();
+  get("exportStart").click();
+  const [worker] = workers;
+  const estimate = get("exportEstimate");
+  worker.frame(8,8,"WebGPU",80);
+  assert.match(estimate.textContent,/\(GPU\)/);
+  worker.onmessage({data:{type:"fallback"}});
+  refreshEstimate();
+  assert.match(estimate.textContent,/Waiting for export render timing/);
+  assert.doesNotMatch(get("exportStatus").textContent,/left/);
+  worker.frame(9,7,"CPU",1500);
+  refreshEstimate();
+  assert.match(estimate.textContent,/24 s on this device \(CPU renderer\)/);
+  assert.match(get("exportStatus").textContent,/11 s left/);
+  worker.frame(16,0,"CPU",10500);
+  assert.match(estimate.textContent,/24 s on this device \(CPU renderer\)/);
+  get("exportStart").click();
+  assert.doesNotMatch(estimate.textContent,/\(GPU\)/);
+});
+
+test("an export stopped before the first frame shows the current scene on reopen",t => {
+  const {get,workers,settings} = exportWindow(t);
+  const camera = () => get("exportSummary").children.find(row => row.children[0].textContent==="Camera").children[1].textContent;
+  get("exportOpen").click();
+  get("exportStart").click();
+  get("exportStart").click();
+  workers[0].onmessage({data:{type:"stopped"}});
+  get("exportClose").click();
+  settings.yaw = 35;
+  get("exportOpen").click();
+  assert.match(camera(),/Yaw 35\.0°/);
+  get("exportStart").click();
+  assert.equal(workers[0].lastMessage.settings.yaw,35);
+  workers[0].finish(2);
+  get("exportClose").click();
+  settings.yaw = 60;
+  get("exportOpen").click();
+  assert.match(camera(),/Yaw 35\.0°/);
+  assert.match(get("exportStatus").textContent,/scene has changed/);
 });
 
 test("a failed export worker is replaced on retry and the retry can finish",t => {

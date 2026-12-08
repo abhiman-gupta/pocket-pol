@@ -1,9 +1,9 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=58";
-import {exportChannels} from "./renderer.mjs?v=58";
-import {zipFiles} from "./files.mjs?v=58";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=59";
+import {exportChannels} from "./renderer.mjs?v=59";
+import {zipFiles} from "./files.mjs?v=59";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
@@ -41,13 +41,14 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
   const spp = el("exportSpp");
   let worker;
   let job;
+  let timing;
 
   function sameScene() {
     return job && JSON.stringify(job.settings) === JSON.stringify(readSettings());
   }
 
   function updateSummary() {
-    const settings = job?.settings ?? readSettings();
+    const settings = job?.running || job?.frame ? job.settings : readSettings();
     el("exportSummary").replaceChildren(...describe(settings).map(([term,value]) => {
       const row = document.createElement("div");
       row.className = "row";
@@ -55,6 +56,15 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
         Object.assign(document.createElement("dd"),{textContent:value}));
       return row;
     }));
+  }
+
+  function renderSpeed() {
+    const backend = !job?.running && getForceCpu() ? "CPU" : timing?.backend;
+    if (timing?.samples && timing.backend===backend && (job.running || sameScene())) {
+      return {backend,msPerSample:timing.ms/timing.samples};
+    }
+    const viewer = getSpeed();
+    return !backend || viewer?.backend===backend ? viewer : undefined;
   }
 
   function updateEstimate() {
@@ -70,10 +80,10 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
       return;
     }
     note.classList.remove("error");
-    const speed = getSpeed();
+    const speed = renderSpeed();
     note.textContent = speed
       ? "Estimated time: about "+duration(speed.msPerSample*count)+" on this device ("+(speed.backend==="WebGPU" ? "GPU" : "CPU renderer")+")."
-      : "Waiting for render timing from the viewer.";
+      : timing?.backend ? "Waiting for export render timing." : "Waiting for render timing from the viewer.";
   }
 
   function updateControls() {
@@ -95,15 +105,15 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     if (job?.error) status = job.error;
     else if (active) {
       const done = job.frame?.samples ?? 0;
-      const elapsed = performance.now()-job.started;
-      const left = done ? elapsed/done*(job.requested-done) : NaN;
-      status = "Rendering "+done+" / "+job.requested+" SPP"+(Number.isFinite(left) ? " · about "+duration(left)+" left" : "");
+      const speed = renderSpeed();
+      status = "Rendering "+done+" / "+job.requested+" SPP";
+      if (done && speed) status += " · about "+duration(speed.msPerSample*(job.requested-done))+" left";
     } else if (job?.frame) {
       status = (job.frame.samples<job.requested ? "Stopped at " : "Done · ")+job.frame.samples+" SPP"+
         (job.finished ? " in "+duration(job.finished-job.started) : "");
       if (!sameScene()) status += ". The scene has changed since; render again to include the changes.";
     }
-    if (job?.cpu && active) status += " · CPU renderer, which is much slower";
+    if (timing?.backend==="CPU" && active) status += " · CPU renderer, which is much slower";
     el("exportStatus").textContent = status;
   }
 
@@ -116,6 +126,8 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
 
   function showError(message) {
     Object.assign(job,{running:false,stopping:false,error:"Export failed: "+message});
+    updateSummary();
+    updateEstimate();
     updateControls();
   }
 
@@ -124,28 +136,45 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
       worker.onmessage = worker.onerror = null;
       worker.terminate();
       worker = undefined;
+      timing = undefined;
     }
     showError(error.message || "Could not start the export worker.");
   }
 
   function onMessage({data}) {
     if (!job) return;
-    if (data.type === "fallback") {job.cpu = true; updateControls(); return;}
+    if (data.type === "fallback") {
+      if (timing.backend!=="CPU") timing = {backend:"CPU",ms:0,samples:0};
+      updateEstimate();
+      updateControls();
+      return;
+    }
     if (data.type === "error") {
       showError(data.message);
       return;
     }
     if (data.type === "stopped") {
       Object.assign(job,{running:false,stopping:false});
+      updateSummary();
+      updateEstimate();
       updateControls();
       return;
     }
     if (data.type !== "frame") return;
+    const count = data.frame.samples-(job.frame?.samples ?? 0);
+    if (timing.backend!==data.backend) timing = {backend:data.backend,ms:0,samples:0};
+    if (count>0) {
+      timing.ms += data.renderMs;
+      timing.samples += count;
+    }
     job.frame = data.frame;
     el("exportProgress").value = 1-data.remaining/job.requested;
     if (!data.remaining) Object.assign(job,{running:false,finished:performance.now()});
     // Redrawing every batch keeps the preview lively without slowing the render much.
-    if (dialog.open) drawPreview();
+    if (dialog.open) {
+      drawPreview();
+      updateEstimate();
+    }
     updateControls();
   }
 
@@ -158,11 +187,14 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     }
     const requested = spp.valueAsNumber;
     if (!spp.validity.valid || !Number.isInteger(requested)) return;
+    const forceCpu = getForceCpu();
+    timing = {backend:forceCpu ? "CPU" : timing?.backend,ms:0,samples:0};
     job = {settings:readSettings(),requested,running:true,started:performance.now()};
     el("exportProgress").value = 0;
     context.fillStyle = "#0b0b0a";
     context.fillRect(0,0,canvas.width,canvas.height);
     updateSummary();
+    updateEstimate();
     updateControls();
     try {
       if (!worker) {
@@ -170,7 +202,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
         worker.onmessage = onMessage;
         worker.onerror = workerFailed;
       }
-      worker.postMessage({type:"fresh",settings:job.settings,samples:requested,forceCpu:getForceCpu()});
+      worker.postMessage({type:"fresh",settings:job.settings,samples:requested,forceCpu});
     } catch (error) {
       workerFailed(error);
     }
