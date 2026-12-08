@@ -1,5 +1,5 @@
-import {palettes} from "./palettes.mjs?v=59";
-import {clamp} from "./scene.mjs?v=59";
+import {palettes} from "./palettes.mjs?v=60";
+import {clamp} from "./scene.mjs?v=60";
 
 export const filters = {
   rgbIntensity:{title:"RGB Intensity",exposure:true,rgb:true,hint:"Total light reaching the camera, shown in color from the red, green, and blue channels."},

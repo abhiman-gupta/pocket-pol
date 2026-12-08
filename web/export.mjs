@@ -1,9 +1,9 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=59";
-import {exportChannels} from "./renderer.mjs?v=59";
-import {zipFiles} from "./files.mjs?v=59";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=60";
+import {exportChannels} from "./renderer.mjs?v=60";
+import {zipFiles} from "./files.mjs?v=60";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
@@ -98,12 +98,17 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     el("exportProgress").classList.toggle("active",Boolean(active));
     el("exportEmpty").hidden = Boolean(job?.frame);
     const badge = el("exportBadge");
-    badge.hidden = !job || (!active && !job.frame);
-    badge.textContent = active ? Math.floor(el("exportProgress").value*100)+"%" : "Ready";
-    badge.classList.toggle("ready",!active);
+    const failed = Boolean(job?.error);
+    badge.hidden = !active && !job?.frame && !failed;
+    const outcome = failed ? "Failed" : "Ready";
+    badge.textContent = active ? Math.floor(el("exportProgress").value*100)+"%" : outcome;
+    badge.classList.toggle("ready",!active && !failed);
+    badge.classList.toggle("failed",failed);
     let status = "";
-    if (job?.error) status = job.error;
-    else if (active) {
+    if (failed) {
+      status = job.error;
+      if (job.frame) status += " · Partial render at "+job.frame.samples+" / "+job.requested+" SPP";
+    } else if (active) {
       const done = job.frame?.samples ?? 0;
       const speed = renderSpeed();
       status = "Rendering "+done+" / "+job.requested+" SPP";

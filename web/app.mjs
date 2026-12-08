@@ -1,12 +1,12 @@
-import {clamp,defaultScene} from "./scene.mjs?v=59";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=59";
-import {setupExport} from "./export.mjs?v=59";
+import {clamp,defaultScene} from "./scene.mjs?v=60";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=60";
+import {setupExport} from "./export.mjs?v=60";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=59",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=60",import.meta.url);
 let worker;
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
@@ -140,6 +140,14 @@ function setOptions(element,entries) {
 }
 
 const frameChannels = () => frame?.channels ?? (defaultScene.channels==="rgb" ? 3 : 1);
+
+function setFrame(next) {
+  const channels = frameChannels();
+  frame = next;
+  suggestionCache = undefined;
+  // Rebuilding the controls also resets range fields, including unfinished number edits.
+  if (channels!==frameChannels()) updateFilterOptions();
+}
 
 // Every filter is listed, but RGB filters show in the RGB view and the others in one channel.
 // Picking a filter moves the channel switch to match (Green for single-channel filters). Switching maps
@@ -295,11 +303,11 @@ function begin() {
   }
   requested = spp.valueAsNumber;
   const settings = readSettings();
-  frame = undefined;
   previewFrame = undefined;
+  setFrame(undefined);
   el("completed").textContent = "0 SPP";
   for (const id of ["batch","delivery","dimensions","backend"]) el(id).textContent = "—";
-  updateFilterOptions();
+  updateLogSuggestion();
   draw();
   el("error").hidden = true;
   running = true;
@@ -396,9 +404,7 @@ function onWorkerMessage({data}) {
   }
   const first = !frame;
   const count = data.frame.samples-(frame?.samples ?? 0);
-  frame = data.frame;
-  // Percentiles belong to the current film. Cache only the number and its channel.
-  suggestionCache = undefined;
+  setFrame(data.frame);
   if (first || timing.backend!==data.backend) {
     timing = {backend:data.backend,ms:0,samples:0,batches:0};
     if (speed && speed.backend!==data.backend) setSpeed(undefined);
@@ -416,7 +422,6 @@ function onWorkerMessage({data}) {
   el("batch").textContent = data.renderMs.toFixed(2)+" ms";
   el("delivery").textContent = Math.max(0,performance.timeOrigin+performance.now()-data.sentAt).toFixed(2)+" ms";
   el("progress").value = 1-data.remaining/requested;
-  if (first) updateFilterOptions();
   if (!data.remaining || first) updateLogSuggestion();
   draw();
   if (!data.remaining && !stopping) {

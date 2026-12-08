@@ -3,7 +3,7 @@ import test from "node:test";
 import {displayDefaults,displayPixels} from "../web/display.mjs";
 import {emitted} from "../web/polarization.mjs";
 import {Estimate} from "../web/renderer.mjs";
-import {defaultScene} from "../web/scene.mjs";
+import {defaultScene,dot,makeScene,scale,sub,unit} from "../web/scene.mjs";
 
 test("circular emission has no linear component at any source angle",() => {
   const normal = [0,-1,0], forward = [.6,-.8,0];
@@ -54,5 +54,34 @@ test("a fixed seed reproduces the film across batch sizes",() => {
     batched.addSamples(1);
     batched.addSamples(2);
     assert.deepEqual(batched.frame().pixels,whole.frame().pixels);
+  }
+});
+
+test("close orbits clear both Cornell blocks and keep the requested viewing direction",() => {
+  const views = [[0,-52.8],[0,-57.6],[0,-62.4],[-180,-80]];
+  for (const [yaw,pitch] of views) {
+    const settings = {...defaultScene,size:16,yaw,pitch,distance:.25};
+    const estimate = new Estimate(settings);
+    const {camera,shapes} = estimate.scene;
+    const a = yaw*Math.PI/180, b = pitch*Math.PI/180;
+    const requested = scale([Math.sin(a)*Math.cos(b),Math.sin(b),Math.cos(a)*Math.cos(b)],3.9*.25);
+    const solids = [shapes.slice(6,12),shapes.slice(12,18)];
+    assert.ok(solids.some(faces => faces.every(face => dot(sub(requested,face.corner),face.normal)<0)));
+    for (const faces of solids) {
+      assert.ok(faces.some(face => dot(sub(camera.eye,face.corner),face.normal)>.0001));
+    }
+    assert.ok(dot(camera.forward,unit(scale(requested,-1)))>1-1e-12);
+    estimate.addSamples(4);
+    assert.ok(estimate.frame().pixels.some((value,i) => i%4===0 && value>0));
+  }
+});
+
+test("legal close and exterior camera positions keep their orbit and room cutaways",() => {
+  for (const [yaw,pitch,distance] of [[0,0,1],[0,-48,.25],[0,-67.2,.25],[130,40,2]]) {
+    const {camera,shapes} = makeScene({...defaultScene,yaw,pitch,distance});
+    const a = yaw*Math.PI/180, b = pitch*Math.PI/180;
+    const requested = scale([Math.sin(a)*Math.cos(b),Math.sin(b),Math.cos(a)*Math.cos(b)],3.9*distance);
+    assert.deepEqual(camera.eye,requested);
+    assert.equal(shapes.filter(shape => shape.cutaway).length,5);
   }
 });

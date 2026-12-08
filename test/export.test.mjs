@@ -131,15 +131,39 @@ test("a failed export worker is replaced on retry and the retry can finish",t =>
   get("exportStart").click();
   workers[0].onerror({message:"Failed to load worker module"});
   assert.equal(get("exportStatus").textContent,"Export failed: Failed to load worker module");
+  assert.equal(get("exportBadge").hidden,false);
+  assert.equal(get("exportBadge").textContent,"Failed");
+  assert.equal(get("exportDownloads").hidden,true);
   assert.equal(get("exportStart").disabled,false);
   assert.equal(workers[0].terminated,true);
 
   get("exportStart").click();
+  assert.equal(get("exportBadge").textContent,"0%");
   assert.equal(workers.length,2);
   assert.equal(workers[1].lastMessage.type,"fresh");
   workers[1].finish(2);
+  assert.equal(get("exportBadge").textContent,"Ready");
   assert.equal(get("exportDownloads").hidden,false);
   assert.match(get("exportStatus").textContent,/Done · 2 SPP/);
+});
+
+test("a failed background export reports its failure and keeps its partial download",t => {
+  const {get,workers,downloads,pendingPngs} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  get("exportOpen").click();
+  get("exportStart").click();
+  get("exportClose").click();
+  workers[0].frame(1,1,"CPU",20);
+  workers[0].onmessage({data:{type:"error",message:"Render interrupted"}});
+  assert.equal(get("exportBadge").hidden,false);
+  assert.equal(get("exportBadge").textContent,"Failed");
+
+  get("exportOpen").click();
+  assert.match(get("exportStatus").textContent,/Partial render at 1 \/ 2 SPP/);
+  assert.equal(get("exportDownloads").hidden,false);
+  get("downloadPng").click();
+  pendingPngs[0](new Blob(["partial PNG"]));
+  assert.deepEqual(downloads,["pocket-pol-1spp-intensity-red.png"]);
 });
 
 test("a PNG keeps its original name while another export starts",t => {

@@ -39,6 +39,21 @@ function box(center,angle,halfHeight,material) {
   ];
 }
 
+function clearBlock(eye,faces) {
+  // The orbit looks at the origin. If the eye enters a block, bring it toward that target
+  // until it clears the first face. This preserves the viewing direction and avoids looking
+  // straight into the unlit underside. Allow for the tracers' primary-ray intersection epsilon.
+  const clearance = .0003;
+  let exit = Infinity;
+  for (const {corner,normal} of faces) {
+    const depth = dot(sub(corner,eye),normal)+clearance;
+    if (depth<=0) return eye;
+    const towardTarget = -dot(eye,normal);
+    if (towardTarget>0) exit = Math.min(exit,depth/towardTarget);
+  }
+  return scale(eye,1-exit);
+}
+
 export const defaultScene = Object.freeze({
   preset:"cornell", channels:"rgb", size:512, max_depth:4, rr_depth:0,
   light_scale:1, source_dop:0, source_aolp:0, source_ellipticity:0, yaw:0, pitch:0, distance:1,
@@ -63,17 +78,17 @@ export function makeScene(settings) {
     quad([-1,-1,-1],[0,2,0],[0,0,2],material(red)),
     quad([1,-1,-1],[0,0,2],[0,2,0],material(green)),
   ].map(wall => Object.assign(wall,{cutaway:true}));
-  const shapes = [
-    ...room,
-    light,
-    ...box([.335,-.7,.38],-17,.3,whiteNylon),
+  const blocks = [
+    box([.335,-.7,.38],-17,.3,whiteNylon),
     // Mitsuba's cornell_box() centers this block at y = -0.4, which sinks it 0.01 into the floor.
     // Raise it by 0.01 so it rests on the floor like the short block, keeping its 1.22 height.
-    ...box([-.33,-.39,-.28],18.25,.61,whiteNylon),
+    box([-.33,-.39,-.28],18.25,.61,whiteNylon),
   ];
+  const shapes = [...room,light,...blocks.flat()];
   const yaw = radians(settings.yaw);
   const pitch = radians(settings.pitch);
-  const eye = scale([Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)],3.9*settings.distance);
+  const orbit = scale([Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)],3.9*settings.distance);
+  const eye = blocks.reduce(clearBlock,orbit);
   const forward = unit(scale(eye,-1));
   const right = unit(cross(forward,[0,1,0]));
   return {shapes,light,channels:channels.length,source:[settings.source_dop,settings.source_aolp,settings.source_ellipticity],

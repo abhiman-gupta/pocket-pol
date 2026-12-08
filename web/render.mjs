@@ -1,13 +1,14 @@
-import {parseArgs} from "node:util";
+import {parseArgs,promisify} from "node:util";
+import {execFile} from "node:child_process";
 import {constants} from "node:fs";
-import {access,chmod,copyFile,link,lstat,mkdir,mkdtemp,readdir,readlink,realpath,rename,rm,rmdir,stat,unlink,writeFile} from "node:fs/promises";
+import {access,chmod,copyFile,link,lstat,mkdir,mkdtemp,readlink,realpath,rename,rm,rmdir,unlink,writeFile} from "node:fs/promises";
 import {basename,dirname,isAbsolute,join,sep} from "node:path";
 import {deflateSync} from "node:zlib";
-import {defaultScene} from "./scene.mjs?v=59";
-import {exportChannels} from "./renderer.mjs?v=59";
-import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=59";
-import {displayDefaults,displayPixels,filters} from "./display.mjs?v=59";
-import {crc32} from "./files.mjs?v=59";
+import {defaultScene} from "./scene.mjs?v=60";
+import {exportChannels} from "./renderer.mjs?v=60";
+import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=60";
+import {displayDefaults,displayPixels,filters} from "./display.mjs?v=60";
+import {crc32} from "./files.mjs?v=60";
 
 const usage = `Usage: node render.mjs --scene cornell --spp 256 --out cornell
 Options:
@@ -88,10 +89,79 @@ async function outputPath(path) {
 
 const suffixes = [".png",".f32",".f32.json"];
 
-async function withOutputFiles(prefix,publish) {
-  const prefixLock = prefix+".export-lock";
-  const claims = new Map();
-  const locks = [];
+const run = promisify(execFile);
+const finderTagAttribute = "com.apple.metadata:_kMDItemUserTags";
+
+async function readFinderTags(source) {
+  if (process.platform!=="darwin") return;
+  const {stdout:names} = await run("/usr/bin/xattr",[source]);
+  if (!names.split("\n").includes(finderTagAttribute)) return;
+  // Finder stores its tag names and colors together in a binary property list.
+  const {stdout:hex} = await run("/usr/bin/xattr",["-px",finderTagAttribute,source]);
+  return hex.replace(/\s/g,"");
+}
+
+async function writeFinderTags(destination,hex) {
+  if (hex!==undefined) await run("/usr/bin/xattr",["-wx",finderTagAttribute,hex,destination]);
+}
+
+async function outputPlan(prefix) {
+  const first = prefix+suffixes[0];
+  const parent = await realpath(dirname(first));
+  const name = basename(first).slice(0,-suffixes[0].length);
+  const paths = await Promise.all(suffixes.map(suffix => outputPath(join(parent,name+suffix))));
+  const directories = [...new Set([parent,...paths.map(path => dirname(path))])];
+  const identities = await Promise.all(directories.map(async dir => [dir,await directoryId(dir)]));
+  return {prefixLock:join(parent,name+".export-lock"),paths,identities};
+}
+
+// Every writer registers under a short, predictable name so even a write/search-only
+// directory supports conflict checks. The filenames are compared by the destination
+// filesystem inside each claim, including its native case and normalization rules.
+const slotNames = Array.from({length:16},(_,i) => ".pocket-pol-writer-"+i);
+
+async function absentOnMissing(path) {
+  try {return await lstat(path);}
+  catch (error) {
+    if (error.code!=="ENOENT" && error.code!=="ENOTDIR") throw error;
+  }
+}
+
+async function directoryId(path) {
+  const info = await lstat(path,{bigint:true});
+  return info.dev+":"+info.ino;
+}
+
+async function peerClaim(path) {
+  try {return await absentOnMissing(path);}
+  catch (error) {
+    // A user-owned entry can occupy a slot name. Registered claims are searchable.
+    if (error.code!=="EACCES" && error.code!=="EPERM") throw error;
+  }
+}
+
+async function reserveSlot(parent,targets,checkInterrupt) {
+  const deadline = performance.now()+2000;
+  for (;;) {
+    let active = false;
+    for (const slot of slotNames) {
+      // A legitimate output can use a coordination name; select another free slot.
+      if (await absentOnMissing(join(targets,slot))) continue;
+      const dir = join(parent,slot);
+      try {await mkdir(dir); return dir;}
+      catch (error) {
+        if (error.code!=="EEXIST") throw error;
+        if (await peerClaim(join(dir,"claims"))) active = true;
+      }
+    }
+    if (!active || performance.now()>=deadline) throw new Error("No free output claim directory in "+parent);
+    await new Promise(resolve => setTimeout(resolve,10));
+    checkInterrupt();
+  }
+}
+
+async function withOutputFiles({prefixLock,paths,identities},publish) {
+  const claims = [];
   let prefixLocked = false;
   let interrupted;
   const interrupt = signal => {
@@ -102,91 +172,77 @@ async function withOutputFiles(prefix,publish) {
   process.on("SIGINT",interrupt);
   process.on("SIGTERM",interrupt);
   try {
+    for (const [dir,id] of identities) {
+      if (await directoryId(dir)!==id) throw new Error("Output directory changed since preflight: "+dir);
+    }
     try {
       await mkdir(prefixLock);
-      prefixLocked = true;
+      prefixLocked = await directoryId(prefixLock);
     } catch (error) {
       if (error.code==="EEXIST") throw new Error("Output prefix is locked: "+prefixLock);
-      throw error;
+      // This compatibility lock can exceed NAME_MAX even when all three output names fit.
+      if (error.code!=="ENAMETOOLONG") throw error;
     }
-    const files = [];
-    for (const suffix of suffixes) {
-      checkInterrupt();
-      const path = await outputPath(prefix+suffix);
-      await access(dirname(path),constants.W_OK|constants.X_OK);
+    const groups = new Map();
+    for (const path of paths) {
       const parent = dirname(path);
-      let claim = claims.get(parent);
-      if (!claim) {
-        const dir = await mkdtemp(join(parent,".pocket-pol-claim-"));
-        claim = {dir,names:[]};
-        claims.set(parent,claim);
-        await mkdir(join(dir,"targets"));
-      }
-      // The filesystem compares complete filenames, including names not created yet.
-      const name = basename(path);
-      try {await mkdir(join(claim.dir,"targets",name));}
-      catch (error) {
-        if (error.code==="EEXIST") throw new Error("Two outputs share a destination: "+path);
-        throw error;
-      }
-      claim.names.push(name);
-      // The adjacent lock lets ordinary exports avoid listing the output directory.
-      // A long basename or an occupied sidecar uses the native-name claims instead.
-      const lock = path+".pocket-pol-lock";
-      try {await mkdir(lock); locks.push(lock);}
-      catch (error) {
-        if (error.code!=="ENAMETOOLONG" && error.code!=="EEXIST") throw error;
-        claim.scan = true;
-      }
-      files.push({path});
+      if (!groups.has(parent)) groups.set(parent,[]);
+      groups.get(parent).push(basename(path));
     }
-    // Keep the slow path visible for its entire transaction, including to an alias
-    // whose shorter spelling fits in an adjacent lock name. Never remove an unowned lock.
-    for (const [parent,claim] of claims) {
-      claim.scanLock = join(parent,".pocket-pol-scan-lock");
-      if (!claim.scan) continue;
-      try {await mkdir(claim.scanLock); locks.push(claim.scanLock);}
-      catch (error) {
-        if (error.code==="EEXIST") throw new Error("Output directory has an active scan lock: "+claim.scanLock);
-        throw error;
+    // A stable order also allows writers touching several directories to queue at capacity.
+    for (const parent of [...groups.keys()].sort()) {
+      checkInterrupt();
+      const names = groups.get(parent);
+      const temp = await mkdtemp(join(parent,".pocket-pol-names-"));
+      const claim = {temp,parent,names};
+      claims.push(claim);
+      for (const name of names) {
+        try {await mkdir(join(temp,name));}
+        catch (error) {
+          if (error.code==="EEXIST") throw new Error("Two outputs share a destination: "+join(parent,name));
+          throw error;
+        }
       }
+      claim.dir = await reserveSlot(parent,temp,checkInterrupt);
+      claim.id = await directoryId(claim.dir);
+      await chmod(claim.dir,0o711);
+      await chmod(temp,0o711);
+      await rename(temp,join(claim.dir,"claims"));
+      claim.temp = undefined;
     }
-    // Register every destination before checking other writers. If a peer starts
-    // after our check, its check sees our claims until publication or rollback finishes.
-    for (const [parent,claim] of claims) {
-      if (!claim.scan) {
-        const slowWriter = await lstat(claim.scanLock).catch(error => {
-          if (error.code!=="ENOENT") throw error;
-        });
-        if (!slowWriter) continue;
-      }
-      const entries = await readdir(parent,{withFileTypes:true});
-      for (const entry of entries) {
-        if (!entry.isDirectory() || !entry.name.startsWith(".pocket-pol-claim-") || entry.name===basename(claim.dir)) continue;
+    // Register all names before checking peers. A later writer must see this claim
+    // until the replacement set is complete or its rollback has finished.
+    for (const claim of claims) {
+      for (const slot of slotNames) {
+        const dir = join(claim.parent,slot);
+        if (dir===claim.dir) continue;
         for (const name of claim.names) {
-          const other = await lstat(join(parent,entry.name,"targets",name)).catch(error => {
-            if (error.code!=="ENOENT" && error.code!=="ENOTDIR") throw error;
-          });
-          if (other) throw new Error("Output destination is locked: "+join(parent,name));
+          if (await peerClaim(join(dir,"claims",name))) throw new Error("Output destination is locked: "+join(claim.parent,name));
         }
       }
     }
-    // Snapshot previous files only after excluding competing writers.
-    for (const file of files) {
-      file.previous = await stat(file.path).catch(error => {
-        if (error.code!=="ENOENT") throw error;
-      });
-      if (file.previous && !file.previous.isFile()) throw new Error("Output is not a regular file: "+file.path);
-      if (file.previous) await access(file.path,constants.W_OK);
+    const files = [];
+    for (const path of paths) {
+      // A destination resolved at preflight must not become a new symlink during rendering.
+      const previous = await absentOnMissing(path);
+      if (previous && !previous.isFile()) throw new Error("Output is not a regular file: "+path);
+      const file = {path,previous};
+      if (previous) {
+        await access(path,constants.W_OK);
+        file.finderTags = await readFinderTags(path);
+      }
+      files.push(file);
     }
     checkInterrupt();
     if (publish) await publish(files,checkInterrupt);
   } finally {
     try {
-      for (const claim of claims.values()) await rm(claim.dir,{recursive:true,force:true});
-      for (const lock of locks.reverse()) await rmdir(lock);
+      for (const claim of claims) {
+        if (claim.dir && await directoryId(claim.dir)===claim.id) await rm(claim.dir,{recursive:true,force:true});
+        if (claim.temp) await rm(claim.temp,{recursive:true,force:true});
+      }
     } finally {
-      try {if (prefixLocked) await rmdir(prefixLock);}
+      try {if (prefixLocked && await directoryId(prefixLock)===prefixLocked) await rmdir(prefixLock);}
       finally {
         process.off("SIGINT",interrupt);
         process.off("SIGTERM",interrupt);
@@ -206,10 +262,14 @@ async function writeOutputs(files,outputs,checkInterrupt) {
       file.backup = join(file.dir,"previous");
       await writeFile(file.staged,outputs[i]);
       if (file.previous) {
+        await writeFinderTags(file.staged,file.finderTags);
         await chmod(file.staged,file.previous.mode & 0o777);
         // Keep the old file in place until its replacement is ready, including on volumes without hard links.
         try {await link(file.path,file.backup);}
-        catch {await copyFile(file.path,file.backup,constants.COPYFILE_FICLONE);}
+        catch {
+          await copyFile(file.path,file.backup,constants.COPYFILE_FICLONE);
+          await writeFinderTags(file.backup,file.finderTags);
+        }
       }
     }
     for (const file of files) {
@@ -270,7 +330,8 @@ async function main() {
   const workers = values.workers === undefined ? defaultWorkers : int(values.workers,"workers",1,32);
   const settings = {...defaultScene,size:Number(values.size),channels:values.channels};
   const onProgress = samples => console.error(samples+" / "+target+" SPP");
-  await withOutputFiles(values.out);
+  const plan = await outputPlan(values.out);
+  await withOutputFiles(plan);
   let frame;
   if (values.backend !== "cpu") {
     try {
@@ -285,7 +346,7 @@ async function main() {
   const {bytes,metadata} = exportChannels(frame);
   const png = encodePng(frame.size,displayPixels(frame,display));
   const outputs = [png,new Uint8Array(bytes),JSON.stringify(metadata,null,2)+"\n"];
-  await withOutputFiles(values.out,(files,checkInterrupt) => writeOutputs(files,outputs,checkInterrupt));
+  await withOutputFiles(plan,(files,checkInterrupt) => writeOutputs(files,outputs,checkInterrupt));
 }
 
 main().catch(error => {

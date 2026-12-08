@@ -227,6 +227,7 @@ h1, h2, h3, dl, dd, p { margin: 0; }
   font-weight: 500;
 }
 .export-badge.ready { background: var(--ink); color: var(--paper); }
+.export-badge.failed { background: var(--error-bg); color: var(--error); }
 
 /* Channel switch in the image's top-right corner. */
 .view-corner {

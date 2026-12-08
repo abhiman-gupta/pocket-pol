@@ -1,8 +1,8 @@
 import {availableParallelism} from "node:os";
 import {readFile} from "node:fs/promises";
 import {Worker,isMainThread,parentPort,workerData} from "node:worker_threads";
-import {Estimate} from "./renderer.mjs?v=59";
-import {openGpu} from "./gpu.mjs?v=59";
+import {Estimate} from "./renderer.mjs?v=60";
+import {openGpu} from "./gpu.mjs?v=60";
 
 export const defaultWorkers = Math.min(8,availableParallelism());
 
@@ -54,6 +54,7 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
   const children = [];
   const progress = new Uint32Array(workers);
   let reported = 0;
+  let active = true;
   try {
     const frames = await Promise.all(Array.from({length:workers},(_,i) => new Promise((resolve,reject) => {
       const rows = [Math.floor(i*settings.size/workers),Math.floor((i+1)*settings.size/workers)];
@@ -65,9 +66,13 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
         } else {
           progress[i] = message.samples;
           const completed = Math.min(...progress);
-          if (completed>reported) {
+          if (active && completed>reported) {
             reported = completed;
-            onProgress(completed);
+            try {onProgress(completed);}
+            catch (error) {
+              active = false;
+              reject(error);
+            }
           }
         }
       });
@@ -83,6 +88,7 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
     }
     return {...frames[0],pixels};
   } finally {
+    active = false;
     await Promise.all(children.map(child => child.terminate()));
   }
 }

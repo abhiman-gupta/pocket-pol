@@ -3,6 +3,8 @@ import {spawnSync} from "node:child_process";
 import {once} from "node:events";
 import test from "node:test";
 import {Worker} from "node:worker_threads";
+import {renderHeadless} from "../web/headless.mjs";
+import {defaultScene} from "../web/scene.mjs";
 
 const headless = JSON.stringify(new URL("../web/headless.mjs",import.meta.url).href);
 const scene = JSON.stringify(new URL("../web/scene.mjs",import.meta.url).href);
@@ -30,4 +32,17 @@ test("parallel rendering works with --input-type in ESM eval and stdin callers",
     if (error) throw error;
     assert.equal(status,0,stderr);
   }
+});
+
+test("a throwing progress callback rejects a parallel render and stops further notifications",async () => {
+  const failure = new Error("cancel this render");
+  let calls = 0;
+  const settings = {...defaultScene,size:8};
+  await assert.rejects(renderHeadless(settings,7,32,2,() => {
+    calls++;
+    throw failure;
+  }),error => error===failure);
+  assert.equal(calls,1);
+  const retry = await renderHeadless(settings,7,1,2,() => {});
+  assert.equal(retry.samples,1);
 });
