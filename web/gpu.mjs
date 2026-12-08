@@ -1,15 +1,22 @@
-import {makeScene} from "./scene.mjs?v=57";
+import {makeScene} from "./scene.mjs?v=58";
 
 async function browserShader() {
-  const response = await fetch(new URL("./trace.wgsl?v=57",import.meta.url));
+  const response = await fetch(new URL("./trace.wgsl?v=58",import.meta.url));
   if (!response.ok) throw new Error("Could not load the WebGPU shader");
   return response.text();
 }
 
 export async function openGpu({gpu = globalThis.navigator?.gpu,loadShader = browserShader,
-  bufferUsage = globalThis.GPUBufferUsage,mapMode = globalThis.GPUMapMode} = {}) {
+  bufferUsage = globalThis.GPUBufferUsage,mapMode = globalThis.GPUMapMode,onUnavailable} = {}) {
   const adapter = await gpu?.requestAdapter();
-  if (!adapter || adapter.info?.isFallbackAdapter) return null;
+  if (!adapter) {
+    onUnavailable?.(gpu ? "No WebGPU adapter" : "WebGPU unavailable in worker");
+    return null;
+  }
+  if (adapter.info?.isFallbackAdapter) {
+    onUnavailable?.("Software fallback adapter"+(adapter.info.description ? " ("+adapter.info.description+")" : ""));
+    return null;
+  }
   const device = await adapter.requestDevice();
   try {
     const shader = device.createShaderModule({code:await loadShader(),label:"Jarecki/Mueller"});
@@ -90,6 +97,7 @@ class GpuEstimate {
     this.size = settings.size;
     this.channels = settings.channels==="mono" ? 1 : 3;
     this.samples = 0;
+    this.savedSamples = 0;
     this.batches = [];
     this.backend = "WebGPU";
     const bytes = this.size*this.size*this.channels*16;
@@ -102,7 +110,7 @@ class GpuEstimate {
       return result;
     };
     const [geometry,materials,params] = sceneBuffers(settings);
-    this.accumulation = buffer(bytes,usage.STORAGE|usage.COPY_SRC);
+    this.accumulation = buffer(bytes,usage.STORAGE|usage.COPY_SRC|usage.COPY_DST);
     const shapeBuffer = buffer(geometry.byteLength,usage.STORAGE,geometry);
     const materialBuffer = buffer(materials.byteLength,usage.STORAGE,materials);
     const paramsBuffer = buffer(params.byteLength,usage.UNIFORM,params);
@@ -117,7 +125,15 @@ class GpuEstimate {
   }
 
   async addSamples(count,{readFilm = true} = {}) {
+    // Bound each shader's float32 sum, including callers that submit a large sample count at once.
+    while (count>128) {
+      await this.addSamples(128,{readFilm:false});
+      count -= 128;
+    }
     const {device,control,accumulation,readback} = this;
+    // Periodically fold the device film into a float64 sum and clear it for the next chunk.
+    // The existing readback buffer serves both operations. Short renders need no host accumulator.
+    const saveChunk = this.samples-this.savedSamples+count>=1024;
     device.queue.writeBuffer(control,0,new Uint32Array([this.samples,count,this.seed,0]));
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
@@ -125,9 +141,10 @@ class GpuEstimate {
     pass.setBindGroup(0,this.group);
     pass.dispatchWorkgroups(Math.ceil(this.size/8),Math.ceil(this.size/4));
     pass.end();
-    if (readFilm) encoder.copyBufferToBuffer(accumulation,0,readback,0,readback.size);
+    if (readFilm || saveChunk) encoder.copyBufferToBuffer(accumulation,0,readback,0,readback.size);
+    if (saveChunk) encoder.clearBuffer(accumulation);
     device.queue.submit([encoder.finish()]);
-    if (!readFilm) {
+    if (!readFilm && !saveChunk) {
       await device.queue.onSubmittedWorkDone();
       this.recordBatch(count);
       return;
@@ -137,9 +154,16 @@ class GpuEstimate {
       const sums = new Float32Array(readback.getMappedRange());
       this.recordBatch(count);
       const inverse = 1/this.samples;
-      const pixels = new Float32Array(sums.length);
-      for (let i=0; i<pixels.length; i++) pixels[i] = sums[i]*inverse;
-      return {size:this.size,channels:this.channels,samples:this.samples,seed:this.seed,pixels,
+      const pixels = readFilm ? new Float32Array(sums.length) : undefined;
+      if (saveChunk) this.savedSum ??= new Float64Array(sums.length);
+      const saved = this.savedSum;
+      for (let i=0; i<sums.length; i++) {
+        const total = (saved ? saved[i] : 0)+sums[i];
+        if (saveChunk) saved[i] = total;
+        if (readFilm) pixels[i] = total*inverse;
+      }
+      if (saveChunk) this.savedSamples = this.samples;
+      if (readFilm) return {size:this.size,channels:this.channels,samples:this.samples,seed:this.seed,pixels,
         settings:this.settings,batches:this.batches.slice()};
     } finally {
       readback.unmap();
@@ -153,5 +177,6 @@ class GpuEstimate {
 
   dispose() {
     for (const buffer of this.buffers) buffer.destroy();
+    this.savedSum = undefined;
   }
 }

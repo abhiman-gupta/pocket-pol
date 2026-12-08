@@ -4,7 +4,7 @@ import {displayDefaults} from "../web/display.mjs";
 import {setupExport} from "../web/export.mjs";
 import {defaultScene} from "../web/scene.mjs";
 
-function exportWindow(t) {
+function exportWindow(t,getSpeed = () => undefined) {
   const elements = new Map();
   const workers = [];
   const downloads = [];
@@ -51,10 +51,27 @@ function exportWindow(t) {
       else delete globalThis[name];
     });
   }
-  setupExport({workerUrl:"worker.mjs",readSettings:() => defaultScene,getDisplay:() => display,
-    getSpeed:() => undefined,getForceCpu:() => false});
-  return {get,workers,downloads,pendingPngs,display};
+  const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => defaultScene,
+    getDisplay:() => display,getSpeed,getForceCpu:() => false});
+  return {get,workers,downloads,pendingPngs,display,refreshEstimate};
 }
+
+test("an open export window updates as viewer timings become available and change backend",t => {
+  let speed;
+  const {get,refreshEstimate} = exportWindow(t,() => speed);
+  get("exportDialog").open = true;
+  const estimate = get("exportEstimate");
+  assert.match(estimate.textContent,/Waiting for render timing/);
+  speed = {backend:"WebGPU",msPerSample:500};
+  refreshEstimate();
+  assert.match(estimate.textContent,/1 s on this device \(GPU\)/);
+  speed = undefined;
+  refreshEstimate();
+  assert.match(estimate.textContent,/Waiting for render timing/);
+  speed = {backend:"CPU",msPerSample:1500};
+  refreshEstimate();
+  assert.match(estimate.textContent,/3 s on this device \(CPU renderer\)/);
+});
 
 test("a failed export worker is replaced on retry and the retry can finish",t => {
   const {get,workers} = exportWindow(t);

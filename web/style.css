@@ -760,8 +760,8 @@ dt, .hint { color: var(--muted); }
   /* Horizontal colorbar under the image keeps the render full width and centered on phones. */
   .figure { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .colorbar { grid-template-columns: none; grid-template-rows: 10px auto auto; gap: 4px; padding: 0; }
-  .bar-ticks { min-width: 0; height: 1.9em; }
-  .bar-ticks output { position: absolute; top: 0; left: var(--at); padding: 7px 0 0; transform: translateX(calc(0% - var(--at))); }
+  .bar-ticks { min-width: 0; min-height: 1.9em; grid-template-columns: minmax(0, 1fr); }
+  .bar-ticks output { top: 0; left: var(--at); width: max-content; max-width: calc(50% - 2px); padding: 7px 0 0; white-space: normal; overflow-wrap: anywhere; transform: translateX(calc(0% - var(--at))); }
   .bar-ticks output::before { left: var(--at); top: -4px; width: 0; height: 7px; border-top: 0; border-left: 1px solid var(--faint); }
   .bar-title { writing-mode: horizontal-tb; transform: none; font-size: .75rem; }
   /* Only reserve room under the image when a colorbar is actually shown. */

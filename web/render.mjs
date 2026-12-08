@@ -1,11 +1,13 @@
 import {parseArgs} from "node:util";
-import {writeFile} from "node:fs/promises";
+import {constants} from "node:fs";
+import {access,chmod,copyFile,link,mkdir,mkdtemp,readlink,realpath,rename,rm,rmdir,stat,unlink,writeFile} from "node:fs/promises";
+import {dirname,join,resolve} from "node:path";
 import {deflateSync} from "node:zlib";
-import {defaultScene} from "./scene.mjs?v=57";
-import {exportChannels} from "./renderer.mjs?v=57";
-import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=57";
-import {displayDefaults,displayPixels,filters} from "./display.mjs?v=57";
-import {crc32} from "./files.mjs?v=57";
+import {defaultScene} from "./scene.mjs?v=58";
+import {exportChannels} from "./renderer.mjs?v=58";
+import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=58";
+import {displayDefaults,displayPixels,filters} from "./display.mjs?v=58";
+import {crc32} from "./files.mjs?v=58";
 
 const usage = `Usage: node render.mjs --scene cornell --spp 256 --out cornell
 Options:
@@ -64,6 +66,96 @@ function encodePng(size,pixels) {
   ]);
 }
 
+async function outputPath(path) {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (error.code!=="ENOENT") throw error;
+  }
+  // Preserve a symlink even if this export is creating its target for the first time.
+  let target;
+  try {
+    target = await readlink(path);
+  } catch (error) {
+    if (error.code==="ENOENT") return path;
+    throw error;
+  }
+  return outputPath(resolve(dirname(path),target));
+}
+
+async function writeOutputs(prefix,outputs) {
+  const lock = prefix+".export-lock";
+  try {
+    await mkdir(lock);
+  } catch (error) {
+    if (error.code==="EEXIST") throw new Error("Output prefix is locked: "+lock);
+    throw error;
+  }
+  const files = [];
+  // Let an ordinary terminal interrupt reach the rollback and lock cleanup paths.
+  let interrupted;
+  const interrupt = signal => {
+    process.exitCode = signal==="SIGINT" ? 130 : 143;
+    interrupted = new Error("Export interrupted by "+signal);
+  };
+  process.on("SIGINT",interrupt);
+  process.on("SIGTERM",interrupt);
+  try {
+    for (const [suffix,data] of outputs) {
+      const path = await outputPath(resolve(prefix+suffix));
+      if (files.some(file => file.path===path)) throw new Error("Two outputs share a destination: "+path);
+      const previous = await stat(path).catch(error => {
+        if (error.code!=="ENOENT") throw error;
+      });
+      if (previous) {
+        if (!previous.isFile()) throw new Error("Output is not a regular file: "+path);
+        await access(path,constants.W_OK);
+      }
+      // Stage beside each destination so renames stay on the same filesystem, including symlink targets.
+      const dir = await mkdtemp(join(dirname(path),".pocket-pol-"));
+      const file = {path,dir,previous,staged:join(dir,"new"),backup:join(dir,"previous")};
+      files.push(file);
+      await writeFile(file.staged,data);
+      if (previous) {
+        await chmod(file.staged,previous.mode & 0o777);
+        // Keep the old file in place until its replacement is ready, including on volumes without hard links.
+        try {await link(path,file.backup);}
+        catch {await copyFile(path,file.backup,constants.COPYFILE_FICLONE);}
+      }
+    }
+    for (const file of files) {
+      if (interrupted) throw interrupted;
+      await rename(file.staged,file.path);
+      file.installed = true;
+    }
+    if (interrupted) throw interrupted;
+  } catch (error) {
+    const failures = [];
+    for (const file of files.reverse()) {
+      if (!file.installed) continue;
+      try {
+        if (file.previous) await rename(file.backup,file.path);
+        else await unlink(file.path);
+      } catch (restoreError) {
+        file.keepBackup = true;
+        failures.push(restoreError.message+" (recovery directory: "+file.dir+")");
+      }
+    }
+    if (failures.length) throw new Error(error.message+"\nRollback failed: "+failures.join("\n"));
+    throw error;
+  } finally {
+    try {
+      for (const file of files) if (!file.keepBackup) await rm(file.dir,{recursive:true,force:true});
+    } finally {
+      try {await rmdir(lock);}
+      finally {
+        process.off("SIGINT",interrupt);
+        process.off("SIGTERM",interrupt);
+      }
+    }
+  }
+}
+
 async function main() {
   const {values} = parseArgs({options:{
     help:{type:"boolean",short:"h"},
@@ -110,14 +202,14 @@ async function main() {
   frame ??= await renderHeadless(settings,seed,target,workers,onProgress);
   const {bytes,metadata} = exportChannels(frame);
   const png = encodePng(frame.size,displayPixels(frame,display));
-  await Promise.all([
-    writeFile(values.out+".png",png),
-    writeFile(values.out+".f32",new Uint8Array(bytes)),
-    writeFile(values.out+".f32.json",JSON.stringify(metadata,null,2)+"\n"),
+  await writeOutputs(values.out,[
+    [".png",png],
+    [".f32",new Uint8Array(bytes)],
+    [".f32.json",JSON.stringify(metadata,null,2)+"\n"],
   ]);
 }
 
 main().catch(error => {
   console.error(error.message);
-  process.exitCode = 1;
+  process.exitCode ??= 1;
 });

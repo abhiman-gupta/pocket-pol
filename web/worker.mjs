@@ -1,17 +1,37 @@
-import {Estimate} from "./renderer.mjs?v=57";
-import {openGpu} from "./gpu.mjs?v=57";
+import {Estimate} from "./renderer.mjs?v=58";
+import {openGpu} from "./gpu.mjs?v=58";
 
 let gpu;
+let fallbackReason;
 let estimate;
 let lastGpuFrame;
-let remaining = 0;
+let target = 0;
 let timer;
 let inFlight = false;
 let stopping = false;
 let batchSize = 1;
 
+function getGpu() {
+  gpu ??= openGpu({onUnavailable:message => {fallbackReason = message;}});
+  return gpu;
+}
+
+function gpuFailed(error) {
+  fallbackReason = error.message;
+  const failed = gpu;
+  gpu = Promise.resolve(null);
+  void failed?.then(renderer => renderer?.dispose(),() => {});
+  postMessage({type:"fallback",message:fallbackReason});
+}
+
+function releaseEstimate() {
+  estimate?.dispose?.();
+  estimate = lastGpuFrame = undefined;
+  target = 0;
+}
+
 function finishStop() {
-  remaining = 0;
+  releaseEstimate();
   stopping = false;
   postMessage({type:"stopped"});
 }
@@ -25,16 +45,13 @@ async function nextBatch() {
   inFlight = true;
   try {
     const started = performance.now();
-    let count = Math.min(remaining,batchSize);
+    let count = Math.min(Math.max(0,target-estimate.samples),batchSize);
     let frame;
-    let backend = "CPU";
     if (estimate.backend === "WebGPU") {
       try {
-        frame = await estimate.addSamples(count);
-        backend = "WebGPU";
-        lastGpuFrame = {...frame,pixels:frame.pixels.slice()};
+        frame = !count && lastGpuFrame ? lastGpuFrame : await estimate.addSamples(count);
       } catch (error) {
-        postMessage({type:"fallback",message:error.message});
+        gpuFailed(error);
         // GPU batches can be 64 samples; one CPU sample at 256 × 256 takes ~0.3 s, so restart small.
         count = Math.min(count,1);
         const cpu = new Estimate(estimate.settings);
@@ -47,26 +64,27 @@ async function nextBatch() {
         estimate.dispose();
         estimate = cpu;
         lastGpuFrame = undefined;
-        void gpu.then(renderer => renderer?.dispose());
-        gpu = Promise.resolve(null);
       }
     }
     if (!frame) {
-      estimate.addSamples(count);
+      if (count) estimate.addSamples(count);
       frame = estimate.frame();
     }
-    remaining -= count;
+    const backend = estimate.backend ?? "CPU";
+    const remaining = Math.max(0,target-frame.samples);
+    if (backend==="WebGPU" && remaining && !stopping) lastGpuFrame = {...frame,pixels:frame.pixels.slice()};
     const renderMs = performance.now()-started;
     // Keep the first image quick and bound Stop latency on slower GPUs.
     batchSize = Math.min(backend==="WebGPU" ? 64 : 8,Math.max(1,Math.floor(count*85/renderMs)));
     postMessage({type:"frame",frame,renderMs,remaining,backend,sentAt:performance.timeOrigin+performance.now()},[frame.pixels.buffer]);
   } catch (error) {
-    remaining = 0;
+    target = 0;
     postMessage({type:"error",message:error.message});
   } finally {
     inFlight = false;
     if (stopping) finishStop();
-    else if (remaining) schedule();
+    else if (estimate.samples<target) schedule();
+    else releaseEstimate();
   }
 }
 
@@ -74,8 +92,7 @@ async function renderFilm({type,settings,samples,seed,forceCpu}) {
   let gpuEstimate;
   if (!forceCpu) {
     try {
-      gpu ??= openGpu();
-      gpuEstimate = await (await gpu)?.newEstimate(settings,seed);
+      gpuEstimate = await (await getGpu())?.newEstimate(settings,seed);
       if (gpuEstimate) {
         let frame;
         while (gpuEstimate.samples < samples) {
@@ -85,11 +102,7 @@ async function renderFilm({type,settings,samples,seed,forceCpu}) {
         return frame;
       }
     } catch (error) {
-      postMessage({type:"fallback",message:error.message});
-      // Stop retrying a broken GPU on every preview frame, as fresh renders already do.
-      const failed = gpu;
-      gpu = Promise.resolve(null);
-      void failed?.then(renderer => renderer?.dispose(),() => {});
+      gpuFailed(error);
     } finally {
       gpuEstimate?.dispose();
     }
@@ -117,39 +130,29 @@ self.onmessage = async ({data}) => {
     return;
   }
   if (data.type === "cap") {
-    remaining = Math.max(0,Math.min(remaining,data.samples-(estimate?.samples ?? 0)));
+    target = Math.min(target,data.samples);
     return;
   }
   if (data.type !== "fresh") return;
   inFlight = true;
-  estimate?.dispose?.();
-  lastGpuFrame = undefined;
-  try {
-    if (!data.forceCpu) {
-      gpu ??= openGpu();
-      estimate = await (await gpu)?.newEstimate(data.settings);
-      if (!estimate) {
-        let message = "WebGPU unavailable in worker";
-        if (self.navigator?.gpu) {
-          const adapter = await self.navigator.gpu.requestAdapter().catch(() => null);
-          message = !adapter ? "No WebGPU adapter" :
-            "Software fallback adapter"+(adapter.info?.description ? " ("+adapter.info.description+")" : "");
-        }
-        postMessage({type:"fallback",message});
-      }
-    } else {
-      estimate = undefined;
+  releaseEstimate();
+  target = data.samples;
+  if (!data.forceCpu) {
+    try {
+      estimate = await (await getGpu())?.newEstimate(data.settings);
+      if (!estimate) postMessage({type:"fallback",message:fallbackReason});
+    } catch (error) {
+      gpuFailed(error);
     }
-  } catch (error) {
-    postMessage({type:"fallback",message:error.message});
-    gpu = Promise.resolve(null);
-    estimate = undefined;
-  } finally {
-    inFlight = false;
   }
-  estimate ??= new Estimate(data.settings);
-  batchSize = 1;
+  inFlight = false;
   if (stopping) {finishStop(); return;}
-  remaining = data.samples;
-  schedule();
+  try {
+    estimate ??= new Estimate(data.settings);
+    batchSize = 1;
+    schedule();
+  } catch (error) {
+    releaseEstimate();
+    postMessage({type:"error",message:error.message});
+  }
 };

@@ -26,7 +26,7 @@ Run from the repository root with Node.js 20 or newer.
 node web/render.mjs --scene cornell --size 512 --channels rgb --spp 256 --out cornell
 ```
 
-The command writes `cornell.png`, `cornell.f32`, and `cornell.f32.json`. CPU renders use up to eight workers by default. Use `--backend cpu --workers 1` to run a single CPU thread, or `--help` for other options.
+The command stages `cornell.png`, `cornell.f32`, and `cornell.f32.json` before replacing an existing export. If a file replacement fails, it rolls back the set. A per-prefix lock prevents concurrent CLI writers from mixing their files. CPU renders use up to eight workers by default. Use `--backend cpu --workers 1` to run a single CPU thread, or `--help` for other options.
 
 For hardware acceleration in Node.js, install the optional Dawn binding and select WebGPU. The CLI uses it automatically when it is installed and a hardware adapter is available. [Dawn’s Node WebGPU documentation](https://github.com/dawn-gpu/node-webgpu)
 
@@ -46,7 +46,7 @@ GitHub Pages serves the public app at [pocket-pol.abhimangupta.com](https://pock
 Every relative module import, the worker and shader URLs, and the stylesheet and script links in `index.html` and `credits.html` share one `?v=` cache-busting number. Raise it everywhere at once before publishing a change:
 
 ```sh
-perl -pi -e 's/\?v=\d+/?v=58/g' web/*.mjs web/*.html
+perl -pi -e 's/\?v=\d+/?v=59/g' web/*.mjs web/*.html
 ```
 
 Both pages carry a Content Security Policy that allows only the site's own scripts, workers, and shader fetches, plus Google Fonts for the stylesheet and font files. Update it if the app starts loading anything from another origin.

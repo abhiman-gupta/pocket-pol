@@ -9,13 +9,14 @@
 // float32 rounding, not just statistically.
 import {renderHeadlessGpu,renderHeadless,defaultWorkers} from "../web/headless.mjs";
 import {defaultScene} from "../web/scene.mjs";
+import {validateFilm} from "./validate-film.mjs";
 
 const size = 256, spp = 64, seed = 7, refSpp = 4096;
 const cases = {
   "default (unpolarized light)": {},
   "polarized light (DoP 100%, AoP 30°, ellipticity 0.3)": {source_dop:1,source_aolp:30,source_ellipticity:.3},
 };
-const names = ["I","Q","U","V"], colors = ["R","G","B"];
+const names = ["I","Q","U","V"];
 
 function stats(a,b,ref) {
   // a, b: frames to compare; ref: high-SPP frame used for scale and noise.
@@ -42,10 +43,13 @@ for (const [label,overrides] of Object.entries(cases)) {
   const gpu = await renderHeadlessGpu(settings,seed,spp,() => {});
   if (!gpu) throw new Error("WebGPU unavailable: install the optional webgpu package (see the header).");
   const gpuMs = performance.now()-t;
+  validateFilm(gpu,label+" GPU");
   t = performance.now();
   const cpu = await renderHeadless(settings,seed,spp,defaultWorkers,() => {});
   const cpuMs = performance.now()-t;
+  validateFilm(cpu,label+" CPU");
   const ref = await renderHeadlessGpu(settings,99,refSpp,() => {});
+  validateFilm(ref,label+" reference");
   console.log(`\n## ${label} — ${size}×${size}, ${spp} SPP, seed ${seed}`);
   console.log(`GPU ${gpuMs.toFixed(0)} ms · CPU (${defaultWorkers} workers) ${cpuMs.toFixed(0)} ms`);
   console.log("Stokes | mean CPU | mean GPU | max |CPU−GPU| | mean |CPU−GPU| | max diff / ref peak | mean MC noise vs 4096-SPP ref");

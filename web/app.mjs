@@ -1,13 +1,13 @@
-import {clamp,defaultScene} from "./scene.mjs?v=57";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=57";
-import {setupExport} from "./export.mjs?v=57";
+import {clamp,defaultScene} from "./scene.mjs?v=58";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=58";
+import {setupExport} from "./export.mjs?v=58";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=57",import.meta.url);
-const worker = new Worker(workerUrl,{type:"module"});
+const workerUrl = new URL("./worker.mjs?v=58",import.meta.url);
+let worker;
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
 const forceCpu = new URLSearchParams(location.search).get("backend")==="cpu";
@@ -26,6 +26,8 @@ let pitch = defaultScene.pitch;
 let cameraRenderPending = false;
 let renderTimer;
 let barMap;
+let barRange;
+const barTicks = el("barTicks");
 let hintShown = false;
 let hintTimer;
 let filterMemory;
@@ -103,7 +105,8 @@ function updateButtons() {
     Number(controls.distance.field.value)===defaultScene.distance;
   el("reset").disabled = cameraDefault || Boolean(drag?.moved);
   el("progress").classList.toggle("active",running);
-  el("stopRender").hidden = !running || stopping || Boolean(drag?.moved);
+  const queued = cameraRenderPending || renderTimer!==undefined;
+  el("stopRender").hidden = Boolean(drag?.moved) || (!queued && (!running || stopping));
   for (const button of document.querySelectorAll("[data-spp]")) button.setAttribute("aria-pressed",String(button.dataset.spp===spp.value));
   const depth = Number(el("max_depth").value);
   el("depthDown").disabled = depth<=1;
@@ -222,6 +225,21 @@ function updateLogSuggestion() {
   }
 }
 
+function fitBarTicks() {
+  const ticks = Array.from(barTicks.children);
+  for (const tick of ticks) tick.hidden = false;
+  if (!narrow.matches || ticks.length<3 || !barTicks.clientWidth) return;
+  // Keep the two outside labels. Fit interior labels in the actual space between them.
+  const bounds = ticks.map(tick => tick.getBoundingClientRect());
+  let right = bounds[0].right;
+  const last = bounds.at(-1).left;
+  for (let i=1; i<ticks.length-1; i++) {
+    const rect = bounds[i];
+    ticks[i].hidden = rect.left<right+4 || rect.right>last-4;
+    if (!ticks[i].hidden) right = rect.right;
+  }
+}
+
 function draw() {
   const image = previewFrame ?? frame;
   const spec = filters[display.filter];
@@ -238,19 +256,25 @@ function draw() {
   el("colorbar").setAttribute("aria-hidden",String(!showBar));
   if (showBar) {
     el("barTitle").textContent = spec.title+(image.channels===3 && display.channel!=="rgb" ? " ("+channelNames[display.channel]+" Channel)" : "");
-    el("barTicks").replaceChildren(...colorbarTicks(display).map(({position,label,exponent}) => {
-      const tick = document.createElement("output");
-      tick.style.setProperty("--at",position*100+"%");
-      if (exponent===undefined) tick.textContent = label;
-      else {
-        const sup = document.createElement("sup");
-        sup.textContent = String(exponent).replace("-","−");
-        tick.append("10",sup);
-      }
-      return tick;
-    }));
-    // Phones lay the colorbar under the image, so its gradient runs left to right.
     const horizontal = narrow.matches;
+    const range = [display.filter,display.log,display.minimum,display.maximum,horizontal].join("/");
+    if (range!==barRange) {
+      barRange = range;
+      const ticks = colorbarTicks(display).sort((a,b) => a.position-b.position);
+      barTicks.replaceChildren(...ticks.map(({position,label,exponent}) => {
+        const tick = document.createElement("output");
+        tick.style.setProperty("--at",position*100+"%");
+        if (exponent===undefined) tick.textContent = label;
+        else {
+          const sup = document.createElement("sup");
+          sup.textContent = String(exponent).replace("-","−");
+          tick.append("10",sup);
+        }
+        return tick;
+      }));
+      fitBarTicks();
+    }
+    // Phones lay the colorbar under the image, so its gradient runs left to right.
     if (barMap!==display.map+horizontal) {
       barMap = display.map+horizontal;
       const gradient = colorbar(display.map);
@@ -282,7 +306,7 @@ function begin() {
   el("stageMessage").hidden = false;
   setStatus("Rendering · "+samplesText(0,requested));
   updateButtons();
-  worker.postMessage({type:"fresh",settings,samples:requested,forceCpu});
+  sendToWorker({type:"fresh",settings,samples:requested,forceCpu:cpuFallback});
 }
 
 function fail(message) {
@@ -299,8 +323,34 @@ function fail(message) {
   updateButtons();
 }
 
-worker.onerror = event => fail(event.message || "Could not start the render worker.");
-worker.onmessage = ({data}) => {
+function workerFailed(error) {
+  if (worker) {
+    worker.onmessage = worker.onerror = null;
+    worker.terminate();
+    worker = undefined;
+  }
+  fail(error.message || "Could not start the render worker.");
+}
+
+function sendToWorker(message) {
+  try {
+    if (!worker) {
+      worker = new Worker(workerUrl,{type:"module"});
+      worker.onmessage = onWorkerMessage;
+      worker.onerror = workerFailed;
+    }
+    worker.postMessage(message);
+  } catch (error) {
+    workerFailed(error);
+  }
+}
+
+function setSpeed(value) {
+  speed = value;
+  refreshExportEstimate();
+}
+
+function onWorkerMessage({data}) {
   if (data.type === "preview") {
     if (previewRequest === drag && drag?.moved && data.frame) {
       previewFrame = data.frame;
@@ -315,10 +365,11 @@ worker.onmessage = ({data}) => {
     // The CPU renderer is far slower, so drop to 8 SPP the first time it takes over.
     if (!cpuFallback) {
       cpuFallback = true;
+      if (speed?.backend==="WebGPU") setSpeed(undefined);
       if (el("spp").valueAsNumber>cpuSamples) el("spp").value = cpuSamples;
       if (running && requested>cpuSamples) {
         requested = cpuSamples;
-        worker.postMessage({type:"cap",samples:cpuSamples});
+        sendToWorker({type:"cap",samples:cpuSamples});
       }
       updateButtons();
     }
@@ -335,13 +386,7 @@ worker.onmessage = ({data}) => {
     if (!stopping) return;
     running = stopping = false;
     if (drag?.moved) setStatus(drag.slider ? "Light preview" : "Camera preview");
-    else {
-      setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested));
-      if (!frame && !cameraRenderPending) {
-        context.clearRect(0,0,canvas.width,canvas.height);
-        draw();
-      }
-    }
+    else if (!cameraRenderPending) showStopped();
     advanceCameraRender();
     return;
   }
@@ -350,14 +395,14 @@ worker.onmessage = ({data}) => {
   frame = data.frame;
   if (first || timing.backend!==data.backend) {
     timing = {backend:data.backend,ms:0,samples:0,batches:0};
-    if (speed?.backend!==data.backend) speed = undefined;
+    if (speed && speed.backend!==data.backend) setSpeed(undefined);
   }
   // Skip the first batch, which includes pipeline setup, unless it is the only one.
   timing.batches++;
   if (timing.batches>1 || !data.remaining) {
     timing.ms += data.renderMs;
     timing.samples += count;
-    if (timing.samples) speed = {msPerSample:timing.ms/timing.samples,backend:data.backend};
+    if (timing.samples) setSpeed({msPerSample:timing.ms/timing.samples,backend:data.backend});
   }
   el("completed").textContent = frame.samples+" SPP";
   el("backend").textContent = data.backend;
@@ -375,16 +420,30 @@ worker.onmessage = ({data}) => {
     setStatus("Rendering · "+samplesText(frame.samples,requested));
   }
   updateButtons();
-};
+}
+
+function showStopped() {
+  setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested));
+  if (!frame) context.clearRect(0,0,canvas.width,canvas.height);
+  draw();
+}
 
 function stop() {
   if (!running || stopping) return;
   stopping = true;
   setStatus("Stopping after this batch…");
   updateButtons();
-  worker.postMessage({type:"stop"});
+  sendToWorker({type:"stop"});
 }
-el("stopRender").addEventListener("click",stop);
+el("stopRender").addEventListener("click",() => {
+  clearTimeout(renderTimer);
+  renderTimer = undefined;
+  cameraRenderPending = false;
+  previewFrame = undefined;
+  if (running) stop();
+  else showStopped();
+  updateButtons();
+});
 
 // Every scene change renders right away; a short delay lets quick repeated clicks settle first.
 function renderSoon() {
@@ -397,7 +456,9 @@ function renderSoon() {
 function renderSamples() {
   const spp = el("spp");
   if (!spp.validity.valid) return;
-  if (spp.valueAsNumber === requested && (running || cameraRenderPending || frame?.samples === requested)) return;
+  if (spp.valueAsNumber===requested && (cameraRenderPending || (running && !stopping))) return;
+  if (!running && el("error").hidden && frame?.samples===spp.valueAsNumber &&
+      JSON.stringify(frame.settings)===JSON.stringify(readSettings())) return;
   renderCamera();
 }
 el("estimateForm").addEventListener("submit",event => {event.preventDefault(); renderSamples();});
@@ -405,9 +466,9 @@ el("spp").addEventListener("input",updateButtons);
 el("spp").addEventListener("change",renderSamples);
 for (const button of document.querySelectorAll("[data-spp]")) {
   button.addEventListener("click",() => {
-    if (el("spp").value === button.dataset.spp && (running || frame?.samples === requested)) return;
     el("spp").value = button.dataset.spp;
-    renderCamera();
+    updateButtons();
+    renderSamples();
   });
 }
 
@@ -485,7 +546,7 @@ function advanceCameraRender() {
       const settings = readSettings();
       // Quarter resolution with 4 samples costs the same as half resolution with 1, but is far less noisy.
       settings.size /= 4;
-      worker.postMessage({type:"preview",settings,samples:4,seed:0,forceCpu});
+      sendToWorker({type:"preview",settings,samples:4,seed:0,forceCpu:cpuFallback});
     } else if (!drag?.moved && cameraRenderPending) {
       cameraRenderPending = false;
       previewFrame = undefined;
@@ -591,8 +652,10 @@ if (new URLSearchParams(location.search).has("stats")) {
   stats.open = true;
 }
 narrow.addEventListener("change",draw);
+new ResizeObserver(fitBarTicks).observe(barTicks);
+document.fonts.addEventListener("loadingdone",fitBarTicks);
 
-setupExport({
+const refreshExportEstimate = setupExport({
   workerUrl,
   readSettings,
   getDisplay:() => display,

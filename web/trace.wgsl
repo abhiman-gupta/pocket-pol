@@ -266,8 +266,7 @@ fn render(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= size || id.y >= size) { return; }
   let index = id.y*size+id.x;
   let offset = index*channels;
-  var total: array<vec4f,3>;
-  for (var c=0u; c<channels; c++) { total[c] = accumulation[offset+c]; }
+  var batch_sum: array<vec4f,3>;
   for (var i=0u; i<pass_info.y; i++) {
     let sample = pass_info.x+i;
     var sample_key = pcg_hash(sample);
@@ -279,8 +278,8 @@ fn render(@builtin(global_invocation_id) id: vec3u) {
     let ray = normalize(params.forward.xyz+(params.right.xyz*u+params.up.xyz*v));
     let result = trace_mueller(params.eye.xyz,ray,&rng);
     for (var c=0u; c<channels; c++) {
-      total[c] += sensor_stokes(result[c],ray,params.up.xyz);
+      batch_sum[c] += sensor_stokes(result[c],ray,params.up.xyz);
     }
   }
-  for (var c=0u; c<channels; c++) { accumulation[offset+c] = total[c]; }
+  for (var c=0u; c<channels; c++) { accumulation[offset+c] += batch_sum[c]; }
 }
