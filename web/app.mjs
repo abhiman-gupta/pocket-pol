@@ -1,12 +1,12 @@
-import {clamp,defaultScene} from "./scene.mjs?v=60";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=60";
-import {setupExport} from "./export.mjs?v=60";
+import {clamp,defaultScene} from "./scene.mjs?v=61";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=61";
+import {setupExport,validSampleCount} from "./export.mjs?v=61";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=60",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=61",import.meta.url);
 let worker;
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
@@ -20,6 +20,7 @@ let previewRequest;
 let running = false;
 let stopping = false;
 let requested = 0;
+let renderSettings;
 let drag;
 let yaw = defaultScene.yaw;
 let pitch = defaultScene.pitch;
@@ -99,8 +100,9 @@ const samplesText = (done,total) => (total===undefined ? done : done+" / "+total
 
 function updateButtons() {
   const spp = el("spp");
-  spp.classList.toggle("invalid",!spp.validity.valid);
-  el("sppError").hidden = spp.validity.valid;
+  const valid = validSampleCount(spp);
+  spp.classList.toggle("invalid",!valid);
+  el("sppError").hidden = valid;
   const cameraDefault = yaw===defaultScene.yaw && pitch===defaultScene.pitch &&
     Number(controls.distance.field.value)===defaultScene.distance;
   el("reset").disabled = cameraDefault || Boolean(drag?.moved);
@@ -296,13 +298,13 @@ function draw() {
 function begin() {
   if (running) return;
   const spp = el("spp");
-  if (!Number.isInteger(spp.valueAsNumber) || !spp.validity.valid) {
+  if (!validSampleCount(spp)) {
     showStopped();
     updateButtons();
     return;
   }
   requested = spp.valueAsNumber;
-  const settings = readSettings();
+  renderSettings = readSettings();
   previewFrame = undefined;
   setFrame(undefined);
   el("completed").textContent = "0 SPP";
@@ -318,7 +320,7 @@ function begin() {
   el("stageMessage").hidden = false;
   setStatus("Rendering · "+samplesText(0,requested));
   updateButtons();
-  sendToWorker({type:"fresh",settings,samples:requested,forceCpu:cpuFallback});
+  sendToWorker({type:"fresh",settings:renderSettings,samples:requested,forceCpu:cpuFallback});
 }
 
 function fail(message) {
@@ -448,6 +450,14 @@ function stop() {
   sendToWorker({type:"stop"});
 }
 el("stopRender").addEventListener("click",() => {
+  // Cancel pending scene edits along with the queued render. Export reads these
+  // controls, so they must describe the full-resolution frame we keep.
+  if (renderSettings && (renderTimer!==undefined || cameraRenderPending)) {
+    yaw = renderSettings.yaw;
+    pitch = renderSettings.pitch;
+    for (const id of sceneSliders) updateSlider(id,renderSettings[id]);
+    setDepth(renderSettings.max_depth);
+  }
   clearTimeout(renderTimer);
   renderTimer = undefined;
   cameraRenderPending = false;
@@ -467,7 +477,7 @@ function renderSoon() {
 // Enter in the field both submits and commits a change, so start a render only when the count differs.
 function renderSamples() {
   const spp = el("spp");
-  if (!spp.validity.valid) return;
+  if (!validSampleCount(spp)) return;
   if (spp.valueAsNumber===requested && (cameraRenderPending || (running && !stopping))) return;
   if (!running && el("error").hidden && frame?.samples===spp.valueAsNumber &&
       JSON.stringify(frame.settings)===JSON.stringify(readSettings())) return;
@@ -484,10 +494,12 @@ for (const button of document.querySelectorAll("[data-spp]")) {
   });
 }
 
-function stepDepth(delta) {
-  const value = clamp(Number(el("max_depth").value)+delta,1,64);
+function setDepth(value) {
   el("max_depth").value = value;
   el("depthValue").value = value;
+}
+function stepDepth(delta) {
+  setDepth(clamp(Number(el("max_depth").value)+delta,1,64));
   renderSoon();
 }
 el("depthDown").addEventListener("click",() => stepDepth(-1));

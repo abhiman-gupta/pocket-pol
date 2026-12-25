@@ -1,12 +1,18 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=60";
-import {exportChannels} from "./renderer.mjs?v=60";
-import {zipFiles} from "./files.mjs?v=60";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=61";
+import {exportChannels} from "./renderer.mjs?v=61";
+import {zipFiles} from "./files.mjs?v=61";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
+
+// Native number inputs can treat values very close to a whole step as valid.
+// Use the same check for feedback, button state and starting either render.
+export function validSampleCount(field) {
+  return field.validity.valid && Number.isInteger(field.valueAsNumber);
+}
 
 const duration = ms => {
   const s = ms/1000;
@@ -70,11 +76,12 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
   function updateEstimate() {
     const note = el("exportEstimate");
     const count = spp.valueAsNumber;
-    spp.classList.toggle("invalid",!spp.validity.valid);
+    const valid = validSampleCount(spp);
+    spp.classList.toggle("invalid",!valid);
     for (const button of document.querySelectorAll("[data-export-spp]")) {
       button.setAttribute("aria-pressed",String(button.dataset.exportSpp===spp.value));
     }
-    if (!spp.validity.valid || !Number.isInteger(count)) {
+    if (!valid) {
       note.textContent = "Enter a whole number from 1 to 65536.";
       note.classList.add("error");
       return;
@@ -91,8 +98,8 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     const start = el("exportStart");
     start.textContent = active ? (job.stopping ? "Stopping…" : "Stop export render") : job?.frame ? "Render again" : "Start export render";
     start.classList.toggle("stop",Boolean(active));
-    start.disabled = Boolean(job?.stopping) || (!active && !spp.validity.valid);
     spp.disabled = Boolean(active);
+    start.disabled = Boolean(job?.stopping) || (!active && !validSampleCount(spp));
     for (const button of document.querySelectorAll("[data-export-spp]")) button.disabled = Boolean(active);
     el("exportDownloads").hidden = !job?.frame || active;
     el("exportProgress").classList.toggle("active",Boolean(active));
@@ -116,8 +123,8 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     } else if (job?.frame) {
       status = (job.frame.samples<job.requested ? "Stopped at " : "Done · ")+job.frame.samples+" SPP"+
         (job.finished ? " in "+duration(job.finished-job.started) : "");
-      if (!sameScene()) status += ". The scene has changed since; render again to include the changes.";
     }
+    if (!active && job?.frame && !sameScene()) status += ". The scene has changed. Render again to include the changes.";
     if (timing?.backend==="CPU" && active) status += " · CPU renderer, which is much slower";
     el("exportStatus").textContent = status;
   }
@@ -191,7 +198,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
       return;
     }
     const requested = spp.valueAsNumber;
-    if (!spp.validity.valid || !Number.isInteger(requested)) return;
+    if (!validSampleCount(spp)) return;
     const forceCpu = getForceCpu();
     timing = {backend:forceCpu ? "CPU" : timing?.backend,ms:0,samples:0};
     job = {settings:readSettings(),requested,running:true,started:performance.now()};

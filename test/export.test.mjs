@@ -17,6 +17,7 @@ function exportWindow(t,getSpeed = () => undefined) {
     return {
       classList:{add(){},remove(){},toggle(){}},
       addEventListener(type,listener) {events.set(type,listener);},
+      input() {events.get("input")();},
       click() {
         if (tag === "a") downloads.push(this.download);
         else events.get("click")();
@@ -148,7 +149,7 @@ test("a failed export worker is replaced on retry and the retry can finish",t =>
 });
 
 test("a failed background export reports its failure and keeps its partial download",t => {
-  const {get,workers,downloads,pendingPngs} = exportWindow(t);
+  const {get,workers,downloads,pendingPngs,settings} = exportWindow(t);
   t.mock.method(globalThis,"setTimeout",callback => callback());
   get("exportOpen").click();
   get("exportStart").click();
@@ -158,12 +159,36 @@ test("a failed background export reports its failure and keeps its partial downl
   assert.equal(get("exportBadge").hidden,false);
   assert.equal(get("exportBadge").textContent,"Failed");
 
+  assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+  settings.yaw = 90;
   get("exportOpen").click();
   assert.match(get("exportStatus").textContent,/Partial render at 1 \/ 2 SPP/);
+  assert.match(get("exportStatus").textContent,/scene has changed/);
   assert.equal(get("exportDownloads").hidden,false);
   get("downloadPng").click();
   pendingPngs[0](new Blob(["partial PNG"]));
   assert.deepEqual(downloads,["pocket-pol-1spp-intensity-red.png"]);
+  get("exportClose").click();
+  settings.yaw = 0;
+  get("exportOpen").click();
+  assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+});
+
+test("near-integer sample counts disable export even when the browser accepts the step",t => {
+  const {get,workers} = exportWindow(t);
+  get("exportOpen").click();
+  const field = get("exportSpp"),start = get("exportStart");
+  field.valueAsNumber = 4.00000001;
+  field.input();
+  assert.equal(start.disabled,true);
+  assert.match(get("exportEstimate").textContent,/whole number/);
+  start.click();
+  assert.equal(workers.length,0);
+  field.valueAsNumber = 4;
+  field.input();
+  assert.equal(start.disabled,false);
+  start.click();
+  assert.equal(workers[0].lastMessage.samples,4);
 });
 
 test("a PNG keeps its original name while another export starts",t => {

@@ -39,11 +39,12 @@ function box(center,angle,halfHeight,material) {
   ];
 }
 
+const clearance = .0003;
+
 function clearBlock(eye,faces) {
   // The orbit looks at the origin. If the eye enters a block, bring it toward that target
   // until it clears the first face. This preserves the viewing direction and avoids looking
   // straight into the unlit underside. Allow for the tracers' primary-ray intersection epsilon.
-  const clearance = .0003;
   let exit = Infinity;
   for (const {corner,normal} of faces) {
     const depth = dot(sub(corner,eye),normal)+clearance;
@@ -52,6 +53,24 @@ function clearBlock(eye,faces) {
     if (towardTarget>0) exit = Math.min(exit,depth/towardTarget);
   }
   return scale(eye,1-exit);
+}
+
+// From outside a cutaway wall the lamp's back or a block's underside can
+// fill the view. Check the central 80% in each direction to catch views
+// with only a sliver of light in one corner, including low-res previews.
+function clearObstruction(eye,face,{forward,right,up,halfHeight}) {
+  const height = face.corner[1];
+  if (eye[1]/height<1) return eye;
+  const edge = halfHeight*.8;
+  for (const x of [-edge,edge]) for (const y of [-edge,edge]) {
+    const ray = add(forward,add(scale(right,x),scale(up,y)));
+    if (ray[1]*height>=0) return eye;
+    const point = add(eye,scale(ray,(height-eye[1])/ray[1]));
+    const offset = sub(point,face.corner);
+    const u = dot(offset,face.u)*face.invU, v = dot(offset,face.v)*face.invV;
+    if (u<0 || u>1 || v<0 || v>1) return eye;
+  }
+  return scale(eye,(height-Math.sign(height)*clearance)/eye[1]);
 }
 
 export const defaultScene = Object.freeze({
@@ -88,9 +107,11 @@ export function makeScene(settings) {
   const yaw = radians(settings.yaw);
   const pitch = radians(settings.pitch);
   const orbit = scale([Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)],3.9*settings.distance);
-  const eye = blocks.reduce(clearBlock,orbit);
-  const forward = unit(scale(eye,-1));
+  const forward = unit(scale(orbit,-1));
   const right = unit(cross(forward,[0,1,0]));
-  return {shapes,light,channels:channels.length,source:[settings.source_dop,settings.source_aolp,settings.source_ellipticity],
-    camera:{eye,forward,right,up:cross(right,forward),halfHeight:Math.tan(radians(39)/2)}};
+  const camera = {forward,right,up:cross(right,forward),halfHeight:Math.tan(radians(39)/2)};
+  let eye = clearObstruction(orbit,light,camera);
+  for (const faces of blocks) eye = clearObstruction(eye,faces[0],camera);
+  camera.eye = blocks.reduce(clearBlock,eye);
+  return {shapes,light,channels:channels.length,source:[settings.source_dop,settings.source_aolp,settings.source_ellipticity],camera};
 }

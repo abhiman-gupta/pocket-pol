@@ -76,8 +76,21 @@ test("close orbits clear both Cornell blocks and keep the requested viewing dire
   }
 });
 
+test("close orbits clear the lamp back and both block undersides without turning the camera",() => {
+  for (const [yaw,pitch,distance] of [[0,80,.26],[0,80,.27],[43.2,-67.2,.28],[43.2,-67.2,.38],[-129.6,-67.2,.4]]) {
+    const settings = {...defaultScene,size:24,yaw,pitch,distance};
+    const estimate = new Estimate(settings);
+    const {eye,forward} = estimate.scene.camera;
+    assert.ok(Math.hypot(...eye)<3.9*distance);
+    assert.ok(dot(forward,makeScene({...settings,distance:1}).camera.forward)>1-1e-12);
+    estimate.addSamples(4);
+    const lit = estimate.frame().pixels.filter((value,i) => i%12===0 && value>0);
+    assert.ok(lit.length>settings.size**2/2,`too little light at ${yaw}, ${pitch}, ${distance}`);
+  }
+});
+
 test("legal close and exterior camera positions keep their orbit and room cutaways",() => {
-  for (const [yaw,pitch,distance] of [[0,0,1],[0,-48,.25],[0,-67.2,.25],[130,40,2]]) {
+  for (const [yaw,pitch,distance] of [[0,0,1],[0,-48,.25],[0,-67.2,.25],[130,40,2],[0,80,1],[43.2,-67.2,1]]) {
     const {camera,shapes} = makeScene({...defaultScene,yaw,pitch,distance});
     const a = yaw*Math.PI/180, b = pitch*Math.PI/180;
     const requested = scale([Math.sin(a)*Math.cos(b),Math.sin(b),Math.cos(a)*Math.cos(b)],3.9*distance);

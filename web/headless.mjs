@@ -1,8 +1,8 @@
 import {availableParallelism} from "node:os";
 import {readFile} from "node:fs/promises";
 import {Worker,isMainThread,parentPort,workerData} from "node:worker_threads";
-import {Estimate} from "./renderer.mjs?v=60";
-import {openGpu} from "./gpu.mjs?v=60";
+import {Estimate} from "./renderer.mjs?v=61";
+import {openGpu} from "./gpu.mjs?v=61";
 
 export const defaultWorkers = Math.min(8,availableParallelism());
 
@@ -31,7 +31,7 @@ export async function renderHeadlessGpu(settings,seed,target,onProgress) {
       const started = performance.now();
       frame = await estimate.addSamples(count,{readFilm:estimate.samples+count===target});
       batch = Math.min(128,Math.max(1,Math.floor(count*100/(performance.now()-started))));
-      onProgress(estimate.samples);
+      await onProgress(estimate.samples);
     }
     return frame;
   } finally {
@@ -40,11 +40,11 @@ export async function renderHeadlessGpu(settings,seed,target,onProgress) {
   }
 }
 
-function renderTile(settings,seed,target,rows,onProgress) {
+async function renderTile(settings,seed,target,rows,onProgress) {
   const estimate = new Estimate(settings,seed,rows);
   while (estimate.samples<target) {
     estimate.addSamples(Math.min(8,target-estimate.samples));
-    onProgress(estimate.samples);
+    await onProgress(estimate.samples);
   }
   return estimate.frame();
 }
@@ -55,6 +55,7 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
   const progress = new Uint32Array(workers);
   let reported = 0;
   let active = true;
+  let notifications = Promise.resolve();
   try {
     const frames = await Promise.all(Array.from({length:workers},(_,i) => new Promise((resolve,reject) => {
       const rows = [Math.floor(i*settings.size/workers),Math.floor((i+1)*settings.size/workers)];
@@ -62,17 +63,17 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
       children.push(child);
       child.on("message",message => {
         if (message.frame) {
-          resolve(message.frame);
+          // Each worker sends progress before its frame. The final frame must also
+          // wait for any asynchronous progress callbacks still in flight.
+          resolve(notifications.then(() => message.frame));
         } else {
           progress[i] = message.samples;
           const completed = Math.min(...progress);
           if (active && completed>reported) {
             reported = completed;
-            try {onProgress(completed);}
-            catch (error) {
-              active = false;
-              reject(error);
-            }
+            // Serialize updates and fail promptly even if the tile is still rendering.
+            notifications = notifications.then(() => active && onProgress(completed));
+            notifications.catch(reject);
           }
         }
       });
@@ -95,6 +96,6 @@ export async function renderHeadless(settings,seed,target,workers,onProgress) {
 
 if (!isMainThread && workerData?.tileModule===import.meta.url) {
   const {settings,seed,target,rows} = workerData;
-  const frame = renderTile(settings,seed,target,rows,samples => parentPort.postMessage({samples}));
+  const frame = await renderTile(settings,seed,target,rows,samples => parentPort.postMessage({samples}));
   parentPort.postMessage({frame},[frame.pixels.buffer]);
 }

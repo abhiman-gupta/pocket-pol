@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {execFile,fork} from "node:child_process";
 import {once} from "node:events";
-import {chmod,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,writeFile} from "node:fs/promises";
+import {chmod,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,symlink,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -189,6 +189,34 @@ test("a trailing slash keeps the empty filename prefix in the requested director
   assert.deepEqual(await readdir(root),["results"]);
 });
 
+test("a dangling symlink to a directory cannot be published as a regular file",async t => {
+  const dir = await tempDir(t);
+  const prefix = join(dir,"render");
+  await symlink("nested",prefix+".png");
+  await symlink("missing/",join(dir,"nested"));
+  await assert.rejects(renderAt(prefix),error => {
+    assert.match(error.stderr,/requires a directory/);
+    assert.doesNotMatch(error.stderr,/SPP/);
+    return true;
+  });
+  assert.deepEqual((await readdir(dir)).sort(),["nested","render.png"]);
+});
+
+test("deep macOS output paths leave no writer slots behind",{
+  skip:process.platform!=="darwin",
+},async t => {
+  let dir = await realpath(await tempDir(t));
+  // The final filename fits in PATH_MAX, while a nested claim would exceed it.
+  while (Buffer.byteLength(dir)<700) dir = join(dir,"d".repeat(180));
+  dir = join(dir,"d".repeat(923-Buffer.byteLength(dir)));
+  await mkdir(dir,{recursive:true});
+  const name = "n".repeat(62);
+  for (const seed of [1,2]) {
+    await renderAt(join(dir,name),seed);
+    assert.deepEqual((await readdir(dir)).sort(),suffixes.map(suffix => name+suffix).sort());
+  }
+});
+
 test("unrelated protected directories in the publication namespace are left alone",{
   skip:process.platform==="win32" || process.getuid?.()===0,
 },async t => {
@@ -254,6 +282,112 @@ test("rotating the directory during publication leaves a different writer's pref
   await duringPublication(prefix,() => rename(next,current));
   assert.deepEqual(await readdir(second),["render.export-lock"]);
   assert.deepEqual((await readdir(first)).sort(),suffixes.map(suffix => "render"+suffix).sort());
+});
+
+test("moving the real parent after the PNG preserves one complete set and releases its locks",{
+  timeout:15000,
+},async t => {
+  const root = await tempDir(t);
+  const original = join(root,"current"),moved = join(root,"moved");
+  await mkdir(original);
+  const prefix = join(original,"render"),reference = join(root,"reference");
+  await renderAt(prefix,0);
+  await renderAt(reference,123);
+  await duringPublication(prefix,async () => {
+    await rename(original,moved);
+    await mkdir(original);
+    await writeFile(prefix+".f32","unrelated");
+    await mkdir(prefix+".export-lock");
+    await assert.rejects(renderAt(join(moved,"render")),/locked/);
+  });
+  for (const suffix of suffixes) {
+    assert.deepEqual(await readFile(join(moved,"render"+suffix)),await readFile(reference+suffix));
+  }
+  assert.deepEqual((await readdir(moved)).sort(),suffixes.map(suffix => "render"+suffix).sort());
+  assert.deepEqual((await readdir(original)).sort(),["render.export-lock","render.f32"]);
+  assert.equal(await readFile(prefix+".f32","utf8"),"unrelated");
+});
+
+test("a separate symlink target directory stays pinned even when moved outside its parent",{
+  skip:!["darwin","linux"].includes(process.platform),timeout:15000,
+},async t => {
+  const dir = await tempDir(t);
+  const other = await tempDir(t);
+  const prefix = join(dir,"render");
+  const target = join(dir,"channels"),moved = join(other,"moved");
+  await mkdir(target);
+  for (const suffix of [".f32",".f32.json"]) await symlink("channels/data"+suffix,prefix+suffix);
+  await renderAt(prefix,0);
+  await duringPublication(prefix,async () => {
+    await rename(target,moved);
+    await mkdir(target);
+    await writeFile(join(target,"data.f32"),"different file");
+  });
+  assert.equal(await readFile(join(target,"data.f32"),"utf8"),"different file");
+  assert.deepEqual(await readdir(target),["data.f32"]);
+  assert.deepEqual((await readdir(moved)).sort(),["data.f32","data.f32.json"]);
+  assert.equal(JSON.parse(await readFile(join(moved,"data.f32.json"))).seed,123);
+  await renderAt(join(other,"reference"),123);
+  assert.deepEqual(await readFile(join(moved,"data.f32")),await readFile(join(other,"reference.f32")));
+});
+
+test("rollback still reaches a renamed directory when the final install fails",async t => {
+  const root = await tempDir(t);
+  const dir = join(root,"current"),moved = join(root,"moved");
+  await mkdir(dir);
+  const prefix = join(dir,"render");
+  await renderAt(prefix,0);
+  const snapshot = parent => Promise.all(suffixes.map(suffix => readFile(join(parent,"render"+suffix))));
+  const before = await snapshot(dir);
+  const fault = `
+    import fs from "node:fs/promises";
+    import {syncBuiltinESMExports} from "node:module";
+    import {basename} from "node:path";
+    const rename = fs.rename;
+    fs.rename = async (from,to) => {
+      if (basename(from)==="new" && to.endsWith(".f32.json")) throw new Error("metadata failed");
+      await rename(from,to);
+      if (basename(from)==="new" && to.endsWith(".png")) await rename(${JSON.stringify(dir)},${JSON.stringify(moved)});
+    };
+    syncBuiltinESMExports();
+  `;
+  await assert.rejects(renderAt(prefix,42,["--import","data:text/javascript,"+encodeURIComponent(fault)]),/metadata failed/);
+  assert.deepEqual(await snapshot(moved),before);
+  assert.deepEqual((await readdir(moved)).sort(),suffixes.map(suffix => "render"+suffix).sort());
+});
+
+test("cleanup errors preserve the primary failure, rollback message and recoverable backup",async t => {
+  const {dir,render,snapshot} = await fixture(t);
+  const [png] = await snapshot();
+  let recovery;
+  const fault = `
+    import fs from "node:fs/promises";
+    import {syncBuiltinESMExports} from "node:module";
+    import {basename} from "node:path";
+    const rename = fs.rename,rmdir = fs.rmdir;
+    let failed = false;
+    fs.rename = async (from,to) => {
+      if (basename(from)==="new" && to.endsWith(".f32")) {failed = true; throw new Error("film failed");}
+      if (basename(from)==="previous") throw new Error("PNG restore failed");
+      await rename(from,to);
+    };
+    fs.rmdir = async path => {
+      await rmdir(path);
+      if (failed) throw new Error("lock cleanup failed");
+    };
+    syncBuiltinESMExports();
+  `;
+  await assert.rejects(render(123,["--import","data:text/javascript,"+encodeURIComponent(fault)]),error => {
+    assert.match(error.stderr,/film failed/);
+    assert.match(error.stderr,/Rollback failed: PNG restore failed/);
+    recovery = error.stderr.match(/recovery directory: (.*)\)/)?.[1];
+    assert.ok(recovery);
+    assert.match(error.stderr,/lock cleanup failed/);
+    return true;
+  });
+  const backups = (await readdir(dir)).filter(name => name.startsWith(".pocket-pol-"));
+  assert.equal(backups.length,1);
+  assert.deepEqual(await readFile(join(recovery,"previous")),png);
 });
 
 test("disjoint long targets can publish concurrently, including a real scan-lock filename",{
