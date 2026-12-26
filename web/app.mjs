@@ -1,15 +1,14 @@
-import {clamp,defaultScene} from "./scene.mjs?v=62";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=62";
-import {setupExport,validSampleCount} from "./export.mjs?v=62";
+import {affectsRender,clamp,defaultScene,sameScene} from "./scene.mjs?v=63";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=63";
+import {setupExport,validSampleCount} from "./export.mjs?v=63";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=62",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=63",import.meta.url);
 let worker;
 const controls = {};
-const narrow = matchMedia("(max-width: 540px)");
 const forceCpu = new URLSearchParams(location.search).get("backend")==="cpu";
 const cpuSamples = 8;
 let cpuFallback = forceCpu;
@@ -237,23 +236,24 @@ function dopPercentile(image,channel) {
 
 function updateLogSuggestion() {
   const note = el("logSuggestion");
-  if (display.filter !== "dop" || display.log || !frame) {note.hidden = true; return;}
+  // Reserve the same space throughout a DoP render, even between frames.
+  note.hidden = display.filter!=="dop";
+  const eligible = !note.hidden && !display.log && display.map==="grayscale" &&
+    display.minimum===0 && display.maximum===1 && el("rangeError").hidden;
+  if (!eligible || !frame) {note.style.visibility = "hidden"; return;}
   if (suggestionCache?.channel!==display.channel) {
     suggestionCache = {channel:display.channel,value:dopPercentile(frame,display.channel)};
   }
   const value = suggestionCache.value;
   const low = Number.isFinite(value) && value < .25;
-  note.hidden = !low;
-  if (low) {
-    const shown = value<.01 ? "1%" : Math.ceil(value*100)+"%";
-    note.textContent = "Most of this image is below "+shown+" DoP, so it looks dark on a linear scale. Turn on log scale to see the small values.";
-  }
+  note.style.visibility = low ? "visible" : "hidden";
+  if (low) el("dopThreshold").textContent = Math.max(1,Math.ceil(value*100))+"%";
 }
 
 function fitBarTicks() {
   const ticks = Array.from(barTicks.children);
   for (const tick of ticks) tick.hidden = false;
-  if (!narrow.matches || ticks.length<3 || !barTicks.clientWidth) return;
+  if (ticks.length<3 || barTicks.clientWidth<=barTicks.clientHeight) return;
   // Keep the two outside labels. Fit interior labels in the actual space between them.
   const bounds = ticks.map(tick => tick.getBoundingClientRect());
   let right = bounds[0].right;
@@ -281,8 +281,7 @@ function draw() {
   el("colorbar").setAttribute("aria-hidden",String(!showBar));
   if (showBar) {
     el("barTitle").textContent = spec.title+(frameChannels()===3 && display.channel!=="rgb" ? " ("+channelNames[display.channel]+" Channel)" : "");
-    const horizontal = narrow.matches;
-    const range = [display.filter,display.log,display.minimum,display.maximum,horizontal].join("/");
+    const range = [display.filter,display.log,display.minimum,display.maximum].join("/");
     if (range!==barRange) {
       barRange = range;
       const ticks = colorbarTicks(display).sort((a,b) => a.position-b.position);
@@ -299,14 +298,16 @@ function draw() {
       }));
       fitBarTicks();
     }
-    // Phones lay the colorbar under the image, so its gradient runs left to right.
-    if (barMap!==display.map+horizontal) {
-      barMap = display.map+horizontal;
-      const gradient = colorbar(display.map);
-      el("barGradient").style.background = horizontal ? gradient.replace("to top","to right") : gradient;
+    if (barMap!==display.map) {
+      barMap = display.map;
+      el("barGradient").style.background = colorbar(display.map,"var(--bar-direction, to top)");
     }
   }
-  if (!image) return;
+  if (!image) {
+    // A previous scene or preview must never be shown under a new legend.
+    context.clearRect(0,0,canvas.width,canvas.height);
+    return;
+  }
   if (canvas.width!==image.size) canvas.width = canvas.height = image.size;
   context.putImageData(new ImageData(displayPixels(image,display),image.size,image.size),0,0);
 }
@@ -343,15 +344,20 @@ function begin() {
 function fail(message) {
   running = false;
   stopping = false;
-  cameraRenderPending = false;
-  previewRequest = previewFrame = undefined;
+  // A failed final batch can race with a queued edit, just like Stop.
+  cancelPendingScene();
+  previewRequest = drag = orbit = undefined;
+  movingSliders.clear();
+  stage.classList.remove("orbiting");
   setStatus("Render failed");
   el("error").textContent = message;
   el("error").hidden = false;
   el("stageMessage").classList.add("failed");
   el("stageMessageText").textContent = "Render failed";
-  el("stageMessage").hidden = Boolean(frame);
+  updateLogSuggestion();
+  draw();
   updateButtons();
+  refreshExport(true);
 }
 
 function workerFailed(error) {
@@ -378,7 +384,7 @@ function sendToWorker(message) {
 
 function setSpeed(value) {
   speed = value;
-  refreshExportEstimate();
+  refreshExport();
 }
 
 function onWorkerMessage({data}) {
@@ -408,6 +414,7 @@ function onWorkerMessage({data}) {
         spp.value = cpuSamples;
       }
       updateButtons();
+      saveView();
     }
     el("gpuNote").textContent = data.message;
     // Compare with the page itself to tell a worker limitation from a missing GPU.
@@ -461,7 +468,6 @@ function onWorkerMessage({data}) {
 function showStopped() {
   setStatus("Stopped · "+samplesText(frame?.samples ?? 0,requested || undefined));
   updateLogSuggestion();
-  if (!frame) context.clearRect(0,0,canvas.width,canvas.height);
   draw();
 }
 
@@ -472,16 +478,18 @@ function stop() {
   updateButtons();
   sendToWorker({type:"stop"});
 }
-el("stopRender").addEventListener("click",() => {
-  // Cancel pending scene edits along with the queued render. Export reads these
-  // controls, so they must describe the full-resolution frame we keep.
-  if (renderSettings && (renderTimer!==undefined || cameraRenderPending)) {
+function cancelPendingScene() {
+  if (renderSettings && (renderTimer!==undefined || cameraRenderPending || drag)) {
     restoreScene(renderSettings);
   }
   clearTimeout(renderTimer);
   renderTimer = undefined;
   cameraRenderPending = false;
   previewFrame = undefined;
+  saveView();
+}
+el("stopRender").addEventListener("click",() => {
+  cancelPendingScene();
   if (running) stop();
   else showStopped();
   updateButtons();
@@ -500,7 +508,7 @@ function renderSamples() {
   if (!validSampleCount(spp)) return;
   if (spp.valueAsNumber===requested && (cameraRenderPending || (running && !stopping))) return;
   if (!running && el("error").hidden && frame?.samples===spp.valueAsNumber &&
-      JSON.stringify(frame.settings)===JSON.stringify(readSettings())) {
+      sameScene(frame.settings,readSettings())) {
     // Re-entering the count of a retained frame completes the request immediately.
     requested = frame.samples;
     el("progress").value = 1;
@@ -527,6 +535,7 @@ function setDepth(value) {
 function stepDepth(delta) {
   setDepth(clamp(Number(el("max_depth").value)+delta,1,64));
   renderSoon();
+  saveView();
 }
 el("depthDown").addEventListener("click",() => stepDepth(-1));
 el("depthUp").addEventListener("click",() => stepDepth(1));
@@ -547,6 +556,11 @@ for (const [id,{field}] of Object.entries(controls)) {
   field.addEventListener("input",() => {
     updateSlider(id);
     if (sceneSliders.includes(id)) {
+      if (!affectsRender(id,readSettings())) {
+        // Also remember this choice if Stop later restores the current scene.
+        if (renderSettings && !affectsRender(id,renderSettings)) renderSettings[id] = Number(field.value);
+        return;
+      }
       movingSliders.add(field);
       previewScene();
     }
@@ -566,7 +580,7 @@ el("filter").addEventListener("change",() => {
   selectFilter(displayDefaults(el("filter").value));
   draw();
 });
-el("map").addEventListener("change",() => {display.map = el("map").value; draw();});
+el("map").addEventListener("change",() => {display.map = el("map").value; updateLogSuggestion(); draw();});
 el("log").addEventListener("change",() => {display.log = el("log").checked; updateLogSuggestion(); draw();});
 el("showColorbar").addEventListener("change",draw);
 function readRange() {
@@ -577,8 +591,10 @@ function readRange() {
 for (const id of ["minimum","maximum"]) el(id).addEventListener("input",() => {
   const range = readRange();
   el("rangeError").hidden = Boolean(range);
+  if (range) Object.assign(display,range);
+  updateLogSuggestion();
   if (!range) return;
-  Object.assign(display,range);
+  saveView();
   draw();
 });
 
@@ -637,6 +653,7 @@ function renderCamera() {
   cameraRenderPending = true;
   stop();
   advanceCameraRender();
+  saveView();
 }
 
 // The orbit hint covers the image on load and fades at the first interaction.
@@ -709,30 +726,40 @@ if (new URLSearchParams(location.search).has("stats")) {
   stats.hidden = false;
   stats.open = true;
 }
-narrow.addEventListener("change",draw);
 new ResizeObserver(fitBarTicks).observe(barTicks);
 document.fonts.addEventListener("loadingdone",fitBarTicks);
 
-const refreshExportEstimate = setupExport({
+const refreshExport = setupExport({
   workerUrl,
   readSettings:exportSettings,
   getDisplay:() => display,
   isRangeValid:() => Boolean(filters[display.filter].rgb || readRange()),
-  getSpeed:settings => speed && JSON.stringify(speed.settings)===JSON.stringify(settings) ? speed : undefined,
+  getSpeed:settings => speed && sameScene(speed.settings,settings) ? speed : undefined,
   getForceCpu:() => forceCpu || cpuFallback,
 });
 
-// Native history restoration can silently overwrite individual fields after
-// begin(). Restore one coherent snapshot before rendering an uncached Back/Forward.
+// A history traversal can save the outgoing entry before pagehide runs. Write
+// committed edits while the entry is still current, including after a cached return.
 for (const field of document.querySelectorAll("input, select")) field.autocomplete = "off";
-window.addEventListener("pagehide",() => {
+let lastSaved;
+function saveView() {
   const spp = el("spp");
   const pocketPol = {
     scene:exportSettings(),samples:validSampleCount(spp) ? spp.valueAsNumber : requested,
     display,filterMemory,showColorbar:el("showColorbar").checked,
   };
-  history.replaceState({...history.state,pocketPol},"");
-});
+  const serialized = JSON.stringify(pocketPol);
+  if (serialized===lastSaved) return;
+  try {
+    history.replaceState({...history.state,pocketPol},"");
+    lastSaved = serialized;
+  } catch (error) {
+    // Browsers can rate-limit history writes during a long key repeat.
+    if (error.name!=="SecurityError") throw error;
+  }
+}
+window.addEventListener("change",saveView);
+window.addEventListener("pagehide",saveView);
 const saved = performance.getEntriesByType("navigation")[0]?.type==="back_forward" && history.state?.pocketPol;
 if (saved) {
   restoreScene(saved.scene);
@@ -746,3 +773,4 @@ if (saved) {
 updateFilterOptions();
 setAnalyzer();
 begin();
+saveView();

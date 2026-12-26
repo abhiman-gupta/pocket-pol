@@ -44,6 +44,7 @@ async function viewer(t) {
   const globals = {
     Worker,ImageData:class {},Option:class {},ResizeObserver:class {observe(){}},
     window:new Element(),location:{search:""},matchMedia:() => new Element(),
+    history:{replaceState(value) {this.state = structuredClone(value);}},
     document:{getElementById:get,createElement:() => new Element(),fonts:new Element(),querySelectorAll:() => []},
   };
   for (const [name,value] of Object.entries(globals)) {
@@ -237,4 +238,66 @@ test("a stopped first batch replaces the previous scene's timing",async t => {
   worker.send({type:"stopped"});
   get("exportOpen").click();
   assert.match(get("exportEstimate").textContent,/about 39 s/);
+});
+
+test("unpolarized light edits retain samples, timing and exports until polarization changes",async t => {
+  const {get,workers} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(2,2000);
+  const edit = (id,value) => {
+    get(id).value = value;
+    get(id).emit("input");
+    get(id).emit("change");
+  };
+  edit("source_aolp",70);
+  edit("source_ellipticity",.35);
+  assert.equal(get("completed").textContent,"2 SPP");
+  assert.equal(worker.messages.length,1);
+  get("exportOpen").click();
+  assert.match(get("exportEstimate").textContent,/64 s/);
+  get("exportStart").click();
+  workers[1].frame(64);
+  get("exportClose").click();
+  edit("source_aolp",90);
+  edit("source_ellipticity",.5);
+  get("exportOpen").click();
+  assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+  get("exportClose").click();
+  get("depthUp").click();
+  get("stopRender").click();
+  worker.send({type:"stopped"});
+  assert.equal(get("source_aolp").value,90);
+  assert.equal(get("source_ellipticity").value,.5);
+  edit("source_dop",1);
+  worker.send({type:"preview"});
+  const next = worker.messages.at(-1);
+  assert.equal(next.type,"fresh");
+  assert.equal(next.settings.source_dop,1);
+  assert.equal(next.settings.source_aolp,90);
+  assert.equal(next.settings.source_ellipticity,.5);
+  get("exportOpen").click();
+  assert.match(get("exportStatus").textContent,/scene has changed/);
+});
+
+test("a failed batch restores the retained camera and drops deferred edits before export",async t => {
+  const {get,workers,timers} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(1);
+  get("stage").emit("keydown",{key:"ArrowRight"});
+  assert.equal(worker.messages.at(-1).type,"stop");
+  assert.equal(history.state.pocketPol.scene.yaw,-4.8);
+  get("depthUp").click();
+  get("exportOpen").click();
+  worker.send({type:"error",message:"Batch failed"});
+  worker.send({type:"stopped"});
+  assert.equal(get("error").hidden,false);
+  assert.equal(get("status").textContent,"Render failed");
+  assert.equal(get("completed").textContent,"1 SPP");
+  assert.equal(get("reset").disabled,true);
+  assert.equal(get("depthValue").value,4);
+  assert.equal(get("stopRender").hidden,true);
+  assert.ok(![...timers].some(timer => timer.ms===250));
+  assert.deepEqual(history.state.pocketPol.scene,worker.messages[0].settings);
+  get("exportStart").click();
+  assert.deepEqual(workers[1].messages[0].settings,worker.messages[0].settings);
 });

@@ -28,8 +28,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400..700&display=swap">
-  <link rel="stylesheet" href="./style.css?v=62">
-  <script type="module" src="./app.mjs?v=62"></script>
+  <link rel="stylesheet" href="./style.css?v=63">
+  <script type="module" src="./app.mjs?v=63"></script>
 </head>
 <body>
   <main class="window">
@@ -106,7 +106,7 @@
         <div id="analyzerControl" class="analyzer" hidden></div>
         <div id="logControl" class="log-control" hidden>
           <label class="row toggle">Log scale <input id="log" type="checkbox" role="switch"></label>
-          <p id="logSuggestion" class="log-suggestion" hidden></p>
+          <p id="logSuggestion" class="log-suggestion" hidden>Most pixels are below <span id="dopThreshold">25%</span> DoP. Try log scale to see small values.</p>
         </div>
       </section>
       </div>
@@ -215,10 +215,12 @@
         <p id="exportRangeError" class="hint error" role="alert" hidden>To download a PNG, close this window and correct the range in Image Adjustments. You can still export Stokes data.</p>
         <div class="export-actions">
           <button id="exportStart" type="button" class="primary">Start export render</button>
+          <button id="exportStop" type="button" disabled>Stop</button>
         </div>
-        <div id="exportDownloads" class="export-downloads" hidden>
-          <button id="downloadPng" type="button">Download PNG</button>
-          <button id="downloadStokes" type="button">Download Stokes data (.zip)</button>
+        <div id="exportDownloads" class="export-downloads">
+          <button id="downloadPng" type="button" disabled>Download PNG</button>
+          <p id="downloadError" class="hint error" role="alert" hidden></p>
+          <button id="downloadStokes" type="button" disabled>Download Stokes data (.zip)</button>
           <p class="hint">The PNG uses the filter, channel, and display settings you have selected. The zip holds float32 Stokes channels and JSON metadata.</p>
         </div>
       </div>

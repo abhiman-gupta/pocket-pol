@@ -19,6 +19,22 @@ test("linear and log colorbars distinguish narrow range endpoints",() => {
   }
 });
 
+test("colorbar endpoints retain their numeric value next to a power of ten",() => {
+  for (const log of [false,true]) {
+    for (const [minimum,maximum] of [[.984,1.005],[.0983,.1004],[.995,1.016],[.123456789123456,.123456789123466]]) {
+      const ticks = colorbarTicks({...intensity,minimum,maximum,log});
+      const values = ticks.map(({label,exponent}) => label===undefined ? Number("1e"+exponent) : Number(label));
+      assert.equal(new Set(values).size,ticks.length);
+      assert.equal(values[ticks.findIndex(t => t.position===0)],minimum);
+      assert.equal(values[ticks.findIndex(t => t.position===1)],maximum);
+      for (const [i,{position}] of ticks.entries()) {
+        const scale = log ? Math.log(values[i]/minimum)/Math.log(maximum/minimum) : (values[i]-minimum)/(maximum-minimum);
+        assert.ok(Math.abs(scale-position)<.001,JSON.stringify(ticks));
+      }
+    }
+  }
+});
+
 test("logarithmic colors and tick positions stay finite across extreme ranges",() => {
   for (const [minimum,maximum] of [[1e-310,1],[0,1e-321],[0,Number.MIN_VALUE],[1,1+Number.EPSILON]]) {
     const display = {...intensity,minimum,maximum,log:true};

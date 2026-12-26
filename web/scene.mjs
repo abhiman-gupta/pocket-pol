@@ -78,6 +78,17 @@ export const defaultScene = Object.freeze({
   light_scale:1, source_dop:0, source_aolp:0, source_ellipticity:0, yaw:0, pitch:0, distance:1,
 });
 
+// Keep the user's slider choices even when they don't affect emitted light.
+export function affectsRender(id,settings) {
+  if (id==="source_aolp") return settings.source_dop!==0 && Math.abs(settings.source_ellipticity)!==1;
+  if (id==="source_ellipticity") return settings.source_dop!==0;
+  return true;
+}
+
+export function sameScene(a,b) {
+  return Object.keys(defaultScene).every(id => a[id]===b[id] || !affectsRender(id,a));
+}
+
 export function makeScene(settings) {
   const channels = settings.channels === "mono" ? [1] : [0,1,2];
   const material = presets => channels.map(channel => ({

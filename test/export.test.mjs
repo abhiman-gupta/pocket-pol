@@ -50,7 +50,7 @@ function exportWindow(t,getSpeed = () => undefined,isRangeValid = () => true) {
     }
   }
   const globals = {
-    Worker, ImageData:class {},
+    Worker, ImageData:class {}, window:new EventTarget(),
     document:{body:element(),getElementById:get,createElement:element,querySelectorAll:() => []},
   };
   for (const [name,value] of Object.entries(globals)) {
@@ -111,7 +111,7 @@ test("an export stopped before the first frame shows the current scene on reopen
   const camera = () => get("exportSummary").children.find(row => row.children[0].textContent==="Camera").children[1].textContent;
   get("exportOpen").click();
   get("exportStart").click();
-  get("exportStart").click();
+  get("exportStop").click();
   workers[0].onmessage({data:{type:"stopped"}});
   get("exportClose").click();
   settings.yaw = 35;
@@ -134,7 +134,8 @@ test("a failed export worker is replaced on retry and the retry can finish",t =>
   assert.equal(get("exportStatus").textContent,"Export failed: Failed to load worker module");
   assert.equal(get("exportBadge").hidden,false);
   assert.equal(get("exportBadge").textContent,"Failed");
-  assert.equal(get("exportDownloads").hidden,true);
+  assert.equal(get("downloadPng").disabled,true);
+  assert.equal(get("downloadStokes").disabled,true);
   assert.equal(get("exportStart").disabled,false);
   assert.equal(workers[0].terminated,true);
 
@@ -144,7 +145,8 @@ test("a failed export worker is replaced on retry and the retry can finish",t =>
   assert.equal(workers[1].lastMessage.type,"fresh");
   workers[1].finish(2);
   assert.equal(get("exportBadge").textContent,"Ready");
-  assert.equal(get("exportDownloads").hidden,false);
+  assert.equal(get("downloadPng").disabled,false);
+  assert.equal(get("downloadStokes").disabled,false);
   assert.match(get("exportStatus").textContent,/Done · 2 SPP/);
 });
 
@@ -164,7 +166,8 @@ test("a failed background export reports its failure and keeps its partial downl
   get("exportOpen").click();
   assert.match(get("exportStatus").textContent,/Partial render at 1 \/ 2 SPP/);
   assert.match(get("exportStatus").textContent,/scene has changed/);
-  assert.equal(get("exportDownloads").hidden,false);
+  assert.equal(get("downloadPng").disabled,false);
+  assert.equal(get("downloadStokes").disabled,false);
   get("downloadPng").click();
   pendingPngs[0](new Blob(["partial PNG"]));
   assert.deepEqual(downloads,["pocket-pol-1spp-intensity-red.png"]);
@@ -224,5 +227,60 @@ test("a PNG keeps its original name while another export starts",t => {
   get("exportSpp").valueAsNumber = 4;
   get("exportStart").click();
   pendingPngs[0](new Blob(["encoded PNG"]));
+  assert.deepEqual(downloads,["pocket-pol-2spp-intensity-red.png"]);
+});
+
+test("a replacement that fails or stops before its first frame keeps the previous result",t => {
+  const {get,workers,settings,downloads} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  const camera = () => get("exportSummary").children.find(row => row.children[0].textContent==="Camera").children[1].textContent;
+  get("exportOpen").click();
+  get("exportStart").click();
+  const worker = workers[0];
+  worker.finish(2);
+  settings.yaw = 15;
+  get("exportSpp").valueAsNumber = 4;
+  get("exportStart").click();
+  assert.equal(get("downloadPng").disabled,true);
+  assert.match(camera(),/Yaw 15\.0°/);
+  worker.onmessage({data:{type:"error",message:"Batch failed"}});
+  assert.equal(get("exportBadge").textContent,"Failed");
+  assert.match(get("exportStatus").textContent,/Batch failed.*previous render at 2 SPP.*scene has changed/);
+  assert.doesNotMatch(get("exportStatus").textContent,/Partial render/);
+  assert.match(camera(),/Yaw 0\.0°/);
+  assert.equal(get("exportEmpty").hidden,true);
+  assert.equal(get("downloadPng").disabled,false);
+  assert.equal(get("downloadStokes").disabled,false);
+  get("downloadStokes").click();
+  assert.deepEqual(downloads,["pocket-pol-2spp-stokes.zip"]);
+  get("exportStart").click();
+  get("exportStop").click();
+  worker.onmessage({data:{type:"stopped"}});
+  assert.match(get("exportStatus").textContent,/previous render at 2 SPP/);
+  get("exportStart").click();
+  worker.frame(1,3,"CPU",5);
+  worker.onmessage({data:{type:"error",message:"Interrupted"}});
+  assert.match(get("exportStatus").textContent,/Partial render at 1 \/ 4 SPP/);
+  assert.doesNotMatch(get("exportStatus").textContent,/previous render|scene has changed/);
+  get("downloadStokes").click();
+  assert.equal(downloads.at(-1),"pocket-pol-1spp-stokes.zip");
+});
+
+test("a missing PNG blob shows an alert, retains the render and allows retry",t => {
+  const {get,workers,pendingPngs,downloads} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  get("exportOpen").click();
+  get("exportStart").click();
+  workers[0].finish(2);
+  get("downloadPng").click();
+  pendingPngs.shift()(null);
+  assert.deepEqual(downloads,[]);
+  assert.equal(get("downloadError").hidden,false);
+  assert.match(get("downloadError").textContent,/PNG.*available/);
+  assert.equal(get("downloadPng").disabled,false);
+  assert.equal(get("downloadStokes").disabled,false);
+  get("downloadPng").click();
+  pendingPngs.shift()(new Blob(["encoded PNG"]));
+  assert.equal(get("downloadError").hidden,true);
   assert.deepEqual(downloads,["pocket-pol-2spp-intensity-red.png"]);
 });

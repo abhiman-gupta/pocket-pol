@@ -1,5 +1,5 @@
-import {palettes} from "./palettes.mjs?v=62";
-import {clamp} from "./scene.mjs?v=62";
+import {palettes} from "./palettes.mjs?v=63";
+import {clamp} from "./scene.mjs?v=63";
 
 export const filters = {
   rgbIntensity:{title:"RGB Intensity",exposure:true,rgb:true,hint:"Total light reaching the camera, shown in color from the red, green, and blue channels."},
@@ -65,20 +65,20 @@ function scalePosition(minimum,maximum,log) {
   return value => logRatio(clamp(value,minimum,maximum),minimum)/width;
 }
 
-function tickLabel(value,spacing) {
-  const digits = clamp(1+Math.ceil(Math.log10(Math.abs(value))-Math.log10(spacing)),3,17);
-  const rounded = Number(value.toPrecision(digits));
-  return String(Number.isFinite(rounded) ? rounded : value).replaceAll("-","−");
+function tickLabel(value,spacing = 0) {
+  // Use the exact input at an endpoint. Only trim arithmetic noise on derived
+  // ticks when doing so moves the label by less than 0.01% of the interval.
+  const rounded = Number(value.toPrecision(15));
+  return String(Math.abs(rounded-value)<=spacing*.0001 ? rounded : value).replaceAll("-","−");
 }
 
 export function colorbarTicks({filter,log,minimum,maximum}) {
   const span = maximum-minimum;
-  const spacing = Math.max(span/2,Number.MIN_VALUE);
-  const endpoint = (position,value) => ({position,label:tickLabel(value,spacing)});
+  const endpoint = (position,value) => ({position,label:tickLabel(value)});
   if (!(log && filters[filter].log)) {
     const middle = minimum+span/2;
     const ticks = [endpoint(0,minimum)];
-    if (middle>minimum && middle<maximum) ticks.push(endpoint(.5,middle));
+    if (middle>minimum && middle<maximum) ticks.push({position:.5,label:tickLabel(middle,span/2)});
     ticks.push(endpoint(1,maximum));
     return ticks;
   }
@@ -90,7 +90,7 @@ export function colorbarTicks({filter,log,minimum,maximum}) {
   const scale = scalePosition(minimum,maximum,true);
   const ticks = [];
   for (let k=first; k<=last; k+=step) {
-    const decade = 10**k;
+    const decade = Number("1e"+k);
     if (!shifted && (decade<minimum || decade>maximum)) continue;
     const position = shifted ? clamp(1+(k-lastLog)/3,0,1) : scale(decade);
     if (minimum<0) {
@@ -148,6 +148,6 @@ export function displayPixels(frame,display) {
   return result;
 }
 
-export function colorbar(map) {
-  return "linear-gradient(to top,"+palettes[map].map(color => "rgb("+color.map(x=>Math.round(x*255)).join(" ")+")").join(",")+")";
+export function colorbar(map,direction = "to top") {
+  return "linear-gradient("+direction+","+palettes[map].map(color => "rgb("+color.map(x=>Math.round(x*255)).join(" ")+")").join(",")+")";
 }

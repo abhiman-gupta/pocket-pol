@@ -1,8 +1,8 @@
 import {availableParallelism} from "node:os";
 import {readFile} from "node:fs/promises";
 import {Worker,isMainThread,parentPort,workerData} from "node:worker_threads";
-import {Estimate} from "./renderer.mjs?v=62";
-import {openGpu} from "./gpu.mjs?v=62";
+import {Estimate} from "./renderer.mjs?v=63";
+import {openGpu} from "./gpu.mjs?v=63";
 
 export const defaultWorkers = Math.min(8,availableParallelism());
 
