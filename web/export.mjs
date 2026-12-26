@@ -1,10 +1,10 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=63";
-import {exportChannels} from "./renderer.mjs?v=63";
-import {zipFiles} from "./files.mjs?v=63";
-import {sameScene} from "./scene.mjs?v=63";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=64";
+import {exportChannels} from "./renderer.mjs?v=64";
+import {zipFiles} from "./files.mjs?v=64";
+import {sameScene} from "./scene.mjs?v=64";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
@@ -25,11 +25,15 @@ const duration = ms => {
 
 function save(blob,name) {
   const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement("a"),{href:url,download:name});
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url),10000);
+  const link = document.createElement("a");
+  try {
+    Object.assign(link,{href:url,download:name});
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url),10000);
+  }
 }
 
 function describe(settings) {
@@ -48,6 +52,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
   const spp = el("exportSpp");
   const downloadError = el("downloadError");
   let worker;
+  let nextJobId = 0;
   let job;
   // Don't replace the downloadable job until its successor delivers a frame.
   let result;
@@ -93,7 +98,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
     const valid = validSampleCount(spp);
     spp.classList.toggle("invalid",!valid);
     for (const button of document.querySelectorAll("[data-export-spp]")) {
-      button.setAttribute("aria-pressed",String(button.dataset.exportSpp===spp.value));
+      button.setAttribute("aria-pressed",String(valid && Number(button.dataset.exportSpp)===count));
     }
     if (!valid) {
       note.textContent = "Enter a whole number from 1 to 65536.";
@@ -178,7 +183,8 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
   }
 
   function onMessage({data}) {
-    if (!job?.running) return;
+    // A final frame can enable Render again before the old Stop is acknowledged.
+    if (!job?.running || data.jobId!==job.id) return;
     if (data.type === "fallback") {
       if (timing.backend!=="CPU") timing = {backend:"CPU",ms:0,samples:0};
       updateEstimate();
@@ -190,10 +196,13 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
       return;
     }
     if (data.type === "stopped") {
-      endAttempt();
+      if (job.stopping) endAttempt();
       return;
     }
     if (data.type !== "frame") return;
+    // A CPU batch already in progress can arrive after Stop at 0 SPP. Keep
+    // the previous download until the worker acknowledges that cancellation.
+    if (job.stopping && !job.frame && result) return;
     const count = data.frame.samples-(job.frame?.samples ?? 0);
     if (timing.backend!==data.backend) timing = {backend:data.backend,ms:0,samples:0};
     if (count>0) {
@@ -218,7 +227,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
     if (!validSampleCount(spp)) return;
     const forceCpu = getForceCpu();
     timing = {backend:forceCpu ? "CPU" : timing?.backend,ms:0,samples:0};
-    job = {settings:readSettings(),requested,running:true,started:performance.now()};
+    job = {id:++nextJobId,settings:{...readSettings()},requested,running:true,stopping:false,started:performance.now()};
     protectExport();
     downloadError.hidden = true;
     el("exportProgress").value = 0;
@@ -233,7 +242,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
         worker.onmessage = onMessage;
         worker.onerror = workerFailed;
       }
-      worker.postMessage({type:"fresh",settings:job.settings,samples:requested,forceCpu});
+      worker.postMessage({type:"fresh",jobId:job.id,settings:job.settings,samples:requested,forceCpu});
     } catch (error) {
       workerFailed(error);
     }
@@ -243,6 +252,12 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
     save(blob,name);
     render.downloaded = true;
     protectExport();
+  }
+
+  function downloadFailed(render,format) {
+    if (result!==render || job.running) return;
+    downloadError.textContent = "Could not create the "+format+". Your render is still available. Try downloading again.";
+    downloadError.hidden = false;
   }
 
   el("exportOpen").addEventListener("click",() => {
@@ -259,7 +274,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
   el("exportStop").addEventListener("click",() => {
     if (!job?.running || job.stopping) return;
     job.stopping = true;
-    worker.postMessage({type:"stop"});
+    worker.postMessage({type:"stop",jobId:job.id});
     updateControls();
   });
   spp.addEventListener("input",() => {updateEstimate(); updateControls();});
@@ -274,27 +289,26 @@ export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getS
     const view = filters[display.filter].rgb ? "rgb" : channelNames[display.channel].toLowerCase();
     const name = "pocket-pol-"+frame.samples+"spp-"+display.filter+"-"+view+".png";
     downloadError.hidden = true;
-    function failed() {
-      if (result!==render || job.running) return;
-      downloadError.textContent = "Could not create the PNG. Your render is still available. Try downloading again.";
-      downloadError.hidden = false;
-    }
     try {
       const off = document.createElement("canvas");
       off.width = off.height = frame.size;
       off.getContext("2d").putImageData(new ImageData(displayPixels(frame,display),frame.size,frame.size),0,0);
       off.toBlob(blob => {
-        if (!blob) {failed(); return;}
-        try {saveResult(render,blob,name);} catch {failed();}
+        if (!blob) {downloadFailed(render,"PNG"); return;}
+        try {saveResult(render,blob,name);} catch {downloadFailed(render,"PNG");}
       },"image/png");
-    } catch {failed();}
+    } catch {downloadFailed(render,"PNG");}
   });
   el("downloadStokes").addEventListener("click",() => {
     if (job?.running || !result) return;
-    const {bytes,metadata} = exportChannels(result.frame);
-    const name = "pocket-pol-"+result.frame.samples+"spp-stokes";
-    const json = new TextEncoder().encode(JSON.stringify({...metadata,data_file:name+".f32"},null,2));
-    saveResult(result,zipFiles([[name+".f32",bytes],[name+".json",json]]),name+".zip");
+    downloadError.hidden = true;
+    const render = result;
+    try {
+      const {bytes,metadata} = exportChannels(render.frame);
+      const name = "pocket-pol-"+render.frame.samples+"spp-stokes";
+      const json = new TextEncoder().encode(JSON.stringify({...metadata,data_file:name+".f32"},null,2));
+      saveResult(render,zipFiles([[name+".f32",bytes],[name+".json",json]]),name+".zip");
+    } catch {downloadFailed(render,"Stokes ZIP");}
   });
   updateEstimate();
   return (sceneChanged = false) => {

@@ -1,7 +1,7 @@
-import {makeScene} from "./scene.mjs?v=63";
+import {makeScene} from "./scene.mjs?v=64";
 
 async function browserShader() {
-  const response = await fetch(new URL("./trace.wgsl?v=63",import.meta.url));
+  const response = await fetch(new URL("./trace.wgsl?v=64",import.meta.url));
   if (!response.ok) throw new Error("Could not load the WebGPU shader");
   return response.text();
 }
@@ -44,14 +44,17 @@ class GpuRenderer {
 
   async newEstimate(settings,seed = 0) {
     if (this.lost) throw new Error("WebGPU device lost");
-    const channels = settings.channels==="mono" ? 1 : 3;
+    // Snapshot the same scene for the pipeline, buffers and exported metadata
+    // before the first await. The caller can reuse its controls immediately.
+    const scene = {...settings};
+    const channels = scene.channels==="mono" ? 1 : 3;
     if (!this.pipelines.has(channels)) {
       this.pipelines.set(channels,this.device.createComputePipelineAsync({
         layout:"auto",compute:{module:this.shader,entryPoint:"render",constants:{channels}},
       }));
     }
     const pipeline = await this.pipelines.get(channels);
-    return new GpuEstimate(this.device,pipeline,settings,seed,this.bufferUsage,this.mapMode);
+    return new GpuEstimate(this.device,pipeline,scene,seed,this.bufferUsage,this.mapMode);
   }
 
   dispose() {
@@ -164,7 +167,7 @@ class GpuEstimate {
       }
       if (saveChunk) this.savedSamples = this.samples;
       if (readFilm) return {size:this.size,channels:this.channels,samples:this.samples,seed:this.seed,pixels,
-        settings:this.settings,batches:this.batches.slice()};
+        settings:{...this.settings},batches:this.batches.slice()};
     } finally {
       readback.unmap();
     }

@@ -86,7 +86,10 @@ export function affectsRender(id,settings) {
 }
 
 export function sameScene(a,b) {
-  return Object.keys(defaultScene).every(id => a[id]===b[id] || !affectsRender(id,a));
+  // A full camera turn and a half turn of the polarization axis are identities.
+  return Object.keys(defaultScene).every(id => a[id]===b[id] || !affectsRender(id,a) ||
+    (id==="yaw" && (a.yaw-b.yaw)%360===0) ||
+    (id==="source_aolp" && (a.source_aolp-b.source_aolp)%180===0));
 }
 
 export function makeScene(settings) {

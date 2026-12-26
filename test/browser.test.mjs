@@ -4,7 +4,7 @@ import {fileURLToPath} from "node:url";
 
 // The browser owns form restoration and CSS layout. Exercise both with local
 // assets and the real CPU worker, without needing a server or a GPU.
-async function openViewer(t,{cache = false} = {}) {
+async function openViewer(t,{cache = false,fallback = false} = {}) {
   let chromium;
   try {
     ({chromium} = await import("playwright"));
@@ -29,7 +29,12 @@ async function openViewer(t,{cache = false} = {}) {
   });
   const field = id => page.locator("#"+id);
   const ready = () => page.waitForFunction(() => document.getElementById("status")?.textContent==="Ready · 1 SPP");
-  await page.goto(origin+"/?backend=cpu");
+  // The local routes above deliberately exclude the WebGPU shader.
+  await page.goto(origin+(fallback ? "/" : "/?backend=cpu"));
+  if (fallback) {
+    await page.waitForFunction(() => document.getElementById("spp").value==="8");
+    return {page,field,ready};
+  }
   await field("spp").fill("1");
   await field("spp").press("Enter");
   await ready();
@@ -40,6 +45,20 @@ test("Chrome viewer history and layout",async t => {
   const viewer = await openViewer(t);
   if (!viewer) return;
   const {page,field,ready} = viewer;
+  await t.test("short desktops keep the distance slider in view with and without a legend",async () => {
+    for (const [width,height] of [[1000,600],[1366,768],[1366,780],[1366,781]]) {
+      await page.setViewportSize({width,height});
+      for (const filter of ["rgbIntensity","dop"]) {
+        await field("filter").selectOption(filter);
+        await page.evaluate(() => scrollTo(0,0));
+        const slider = await field("distance").boundingBox();
+        const stage = await field("stage").boundingBox();
+        assert.ok(slider.y+slider.height<=height,`${width}×${height} ${filter}`);
+        assert.equal(slider.width,stage.width);
+        assert.equal(stage.width,stage.height);
+      }
+    }
+  });
   await field("filter").selectOption("dop");
 
   await t.test("the DoP hint follows the map and range and never displaces depth controls",async () => {
@@ -171,6 +190,42 @@ test("Chrome viewer history and layout",async t => {
     await field("exportClose").click();
   });
 
+  await t.test("invalid scalar ranges survive channel switches and still block PNGs",async () => {
+    await field("filter").selectOption("dop");
+    await field("minimum").fill("2");
+    await field("maximum").fill("3");
+    await field("maximum").fill("1");
+    for (const selector of ["#viewSwitch label:nth-child(2)","#cardSwitch label:first-child","#cardSwitch label:last-child"]) {
+      await page.locator(selector).click();
+      if (await field("filter").inputValue()==="rgbIntensity") continue;
+      assert.equal(await field("minimum").inputValue(),"2");
+      assert.equal(await field("maximum").inputValue(),"1");
+      assert.ok(await field("rangeError").isVisible());
+      await field("exportOpen").click();
+      assert.ok(await field("downloadPng").isDisabled());
+      assert.ok(await field("downloadStokes").isEnabled());
+      await field("exportClose").click();
+    }
+    await field("minimum").fill("0");
+    await field("exportOpen").click();
+    assert.ok(await field("downloadPng").isEnabled());
+    await field("exportClose").click();
+  });
+
+  await t.test("equivalent numeric inputs highlight the same viewer and export presets",async () => {
+    for (const value of ["064","64.0","6.4e1"]) {
+      await field("spp").fill(value);
+      assert.equal(await page.locator("[data-spp='64']").getAttribute("aria-pressed"),"true");
+    }
+    await field("spp").fill("1");
+    await field("exportOpen").click();
+    for (const value of ["01024","1024.0","1.024e3"]) {
+      await field("exportSpp").fill(value);
+      assert.equal(await page.locator("[data-export-spp='1024']").getAttribute("aria-pressed"),"true");
+    }
+    await field("exportClose").click();
+  });
+
   await t.test("leaving warns about an active export and its unsaved result",async () => {
     const stay = async () => {
       const prompt = page.waitForEvent("dialog",{timeout:5000}).then(async dialog => {
@@ -242,4 +297,20 @@ test("a second history traversal uses edits made after returning to the viewer",
   assert.equal(await field("source_dop").inputValue(),"0");
   assert.ok(await field("reset").isEnabled());
   assert.ok(await pixels()===edited);
+});
+
+test("automatic CPU fallback respects a user-selected count on uncached Back",async t => {
+  const viewer = await openViewer(t,{fallback:true});
+  if (!viewer) return;
+  const {page,field} = viewer;
+  await field("spp").fill("16");
+  await field("spp").press("Enter");
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("/ 16 SPP"));
+  await page.locator(".page-footer a").click();
+  await page.waitForURL("**/credits.html");
+  await page.goBack();
+  await page.waitForFunction(() => document.getElementById("backend").textContent==="CPU");
+  assert.equal(await field("spp").inputValue(),"16");
+  assert.match(await field("status").textContent(),/\/ 16 SPP/);
+  assert.equal(await page.evaluate(() => history.state.pocketPol.samples),16);
 });

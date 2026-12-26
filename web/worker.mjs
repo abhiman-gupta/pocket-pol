@@ -1,11 +1,12 @@
-import {Estimate} from "./renderer.mjs?v=63";
-import {openGpu} from "./gpu.mjs?v=63";
+import {Estimate} from "./renderer.mjs?v=64";
+import {openGpu} from "./gpu.mjs?v=64";
 
 let gpu;
 let fallbackReason;
 let estimate;
 let lastGpuFrame;
 let target = 0;
+let jobId;
 let cpuLimit;
 let timer;
 let inFlight = false;
@@ -17,11 +18,17 @@ function getGpu() {
   return gpu;
 }
 
+// The export dialog reuses this worker. Tag replies, including a late Stop
+// acknowledgement, so the dialog can distinguish consecutive renders.
+function report(message,transfer) {
+  postMessage({...message,jobId},transfer);
+}
+
 // The viewer limits its first CPU render. Exports keep their requested target.
 // Decide here, before doing any CPU work, so the progress and film always agree.
 function reportFallback() {
   if (cpuLimit!==undefined) target = Math.min(target,Math.max(cpuLimit,lastGpuFrame?.samples ?? 0));
-  postMessage({type:"fallback",message:fallbackReason,target});
+  report({type:"fallback",message:fallbackReason,target});
 }
 
 function gpuFailed(error) {
@@ -42,7 +49,7 @@ function releaseEstimate() {
 function finishStop() {
   releaseEstimate();
   stopping = false;
-  postMessage({type:"stopped"});
+  report({type:"stopped"});
 }
 
 function schedule() {
@@ -89,10 +96,10 @@ async function nextBatch() {
     const renderMs = performance.now()-started;
     // Keep the first image quick and bound Stop latency on slower GPUs.
     batchSize = Math.min(backend==="WebGPU" ? 64 : 8,Math.max(1,Math.floor(count*85/renderMs)));
-    postMessage({type:"frame",frame,renderMs,remaining,backend,sentAt:performance.timeOrigin+performance.now()},[frame.pixels.buffer]);
+    report({type:"frame",frame,renderMs,remaining,backend,sentAt:performance.timeOrigin+performance.now()},[frame.pixels.buffer]);
   } catch (error) {
     target = 0;
-    postMessage({type:"error",message:error.message});
+    report({type:"error",message:error.message});
   } finally {
     inFlight = false;
     if (stopping) finishStop();
@@ -137,6 +144,7 @@ self.onmessage = async ({data}) => {
     return;
   }
   if (data.type === "stop") {
+    if (data.jobId!==jobId) return;
     clearTimeout(timer);
     stopping = true;
     if (!inFlight) finishStop();
@@ -145,6 +153,7 @@ self.onmessage = async ({data}) => {
   if (data.type !== "fresh") return;
   inFlight = true;
   releaseEstimate();
+  jobId = data.jobId;
   target = data.samples;
   cpuLimit = data.cpuLimit;
   if (!data.forceCpu) {
@@ -163,6 +172,6 @@ self.onmessage = async ({data}) => {
     schedule();
   } catch (error) {
     releaseEstimate();
-    postMessage({type:"error",message:error.message});
+    report({type:"error",message:error.message});
   }
 };

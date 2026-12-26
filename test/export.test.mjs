@@ -41,9 +41,10 @@ function exportWindow(t,getSpeed = () => undefined,isRangeValid = () => true) {
     constructor() {workers.push(this);}
     postMessage(message) {this.lastMessage = message;}
     terminate() {this.terminated = true;}
+    send(data) {this.onmessage({data:{jobId:this.lastMessage.jobId,...data}});}
     frame(samples,remaining,backend,renderMs) {
       const frame = {samples,size:1,channels:3,pixels:new Float32Array(12)};
-      this.onmessage({data:{type:"frame",remaining,frame,backend,renderMs}});
+      this.send({type:"frame",remaining,frame,backend,renderMs});
     }
     finish(samples) {
       this.frame(samples,0,"WebGPU",20);
@@ -61,7 +62,7 @@ function exportWindow(t,getSpeed = () => undefined,isRangeValid = () => true) {
       else delete globalThis[name];
     });
   }
-  const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => ({...settings}),
+  const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => settings,
     getDisplay:() => display,isRangeValid,getSpeed,getForceCpu:() => false});
   return {get,workers,downloads,pendingPngs,display,settings,refreshEstimate};
 }
@@ -92,7 +93,7 @@ test("export fallback drops GPU timings and estimates only newly rendered CPU sa
   const estimate = get("exportEstimate");
   worker.frame(8,8,"WebGPU",80);
   assert.match(estimate.textContent,/\(GPU\)/);
-  worker.onmessage({data:{type:"fallback"}});
+  worker.send({type:"fallback"});
   refreshEstimate();
   assert.match(estimate.textContent,/Waiting for export render timing/);
   assert.doesNotMatch(get("exportStatus").textContent,/left/);
@@ -112,7 +113,7 @@ test("an export stopped before the first frame shows the current scene on reopen
   get("exportOpen").click();
   get("exportStart").click();
   get("exportStop").click();
-  workers[0].onmessage({data:{type:"stopped"}});
+  workers[0].send({type:"stopped"});
   get("exportClose").click();
   settings.yaw = 35;
   get("exportOpen").click();
@@ -157,7 +158,7 @@ test("a failed background export reports its failure and keeps its partial downl
   get("exportStart").click();
   get("exportClose").click();
   workers[0].frame(1,1,"CPU",20);
-  workers[0].onmessage({data:{type:"error",message:"Render interrupted"}});
+  workers[0].send({type:"error",message:"Render interrupted"});
   assert.equal(get("exportBadge").hidden,false);
   assert.equal(get("exportBadge").textContent,"Failed");
 
@@ -243,7 +244,7 @@ test("a replacement that fails or stops before its first frame keeps the previou
   get("exportStart").click();
   assert.equal(get("downloadPng").disabled,true);
   assert.match(camera(),/Yaw 15\.0°/);
-  worker.onmessage({data:{type:"error",message:"Batch failed"}});
+  worker.send({type:"error",message:"Batch failed"});
   assert.equal(get("exportBadge").textContent,"Failed");
   assert.match(get("exportStatus").textContent,/Batch failed.*previous render at 2 SPP.*scene has changed/);
   assert.doesNotMatch(get("exportStatus").textContent,/Partial render/);
@@ -255,11 +256,11 @@ test("a replacement that fails or stops before its first frame keeps the previou
   assert.deepEqual(downloads,["pocket-pol-2spp-stokes.zip"]);
   get("exportStart").click();
   get("exportStop").click();
-  worker.onmessage({data:{type:"stopped"}});
+  worker.send({type:"stopped"});
   assert.match(get("exportStatus").textContent,/previous render at 2 SPP/);
   get("exportStart").click();
   worker.frame(1,3,"CPU",5);
-  worker.onmessage({data:{type:"error",message:"Interrupted"}});
+  worker.send({type:"error",message:"Interrupted"});
   assert.match(get("exportStatus").textContent,/Partial render at 1 \/ 4 SPP/);
   assert.doesNotMatch(get("exportStatus").textContent,/previous render|scene has changed/);
   get("downloadStokes").click();
@@ -283,4 +284,83 @@ test("a missing PNG blob shows an alert, retains the render and allows retry",t 
   pendingPngs.shift()(new Blob(["encoded PNG"]));
   assert.equal(get("downloadError").hidden,true);
   assert.deepEqual(downloads,["pocket-pol-2spp-intensity-red.png"]);
+});
+
+test("a final frame followed by a delayed Stop cannot end the next export",t => {
+  const {get,workers,downloads} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  get("exportOpen").click();
+  get("exportStart").click();
+  const [worker] = workers;
+  const first = worker.lastMessage.jobId;
+  get("exportStop").click();
+  assert.equal(worker.lastMessage.jobId,first);
+  worker.finish(2);
+  assert.equal(get("exportStart").disabled,false);
+  get("exportSpp").valueAsNumber = 8;
+  get("exportStart").click();
+  assert.notEqual(worker.lastMessage.jobId,first);
+  worker.send({type:"stopped",jobId:first});
+  assert.equal(get("exportStop").disabled,false);
+  assert.equal(get("downloadStokes").disabled,true);
+  assert.match(get("exportStatus").textContent,/Rendering 0 \/ 8 SPP/);
+  worker.finish(8);
+  get("downloadStokes").click();
+  assert.deepEqual(downloads,["pocket-pol-8spp-stokes.zip"]);
+});
+
+test("Stop at zero progress keeps the previous result even if a batch arrives late",t => {
+  const {get,workers,downloads} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  const leaving = () => !window.dispatchEvent(new Event("beforeunload",{cancelable:true}));
+  get("exportOpen").click();
+  get("exportStart").click();
+  const [worker] = workers;
+  worker.finish(2);
+  for (const target of [16,1]) {
+    get("exportSpp").valueAsNumber = target;
+    get("exportStart").click();
+    get("exportStop").click();
+    worker.frame(1,target-1,"CPU",250);
+    assert.equal(get("exportStart").disabled,true);
+    worker.send({type:"stopped"});
+    assert.match(get("exportStatus").textContent,/previous render at 2 SPP/);
+    assert.ok(leaving());
+  }
+  get("downloadStokes").click();
+  assert.deepEqual(downloads,["pocket-pol-2spp-stokes.zip"]);
+  assert.ok(!leaving());
+});
+
+test("the summary describes the submitted light even if the viewer reuses its scene object",t => {
+  const {get,workers,settings} = exportWindow(t);
+  Object.assign(settings,{source_dop:1,source_ellipticity:1});
+  get("exportOpen").click();
+  get("exportStart").click();
+  workers[0].finish(2);
+  get("exportClose").click();
+  settings.source_aolp = 90;
+  get("exportOpen").click();
+  const light = get("exportSummary").children.find(row => row.children[0].textContent==="Light");
+  assert.match(light.children[1].textContent,/AoP 0\.0°/);
+  assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+});
+
+test("a failed Stokes ZIP download keeps the unsaved result protected and allows retry",t => {
+  const {get,workers,downloads} = exportWindow(t);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  const url = t.mock.method(URL,"createObjectURL",() => {throw new Error("Blob URL unavailable");});
+  get("exportStart").click();
+  workers[0].finish(2);
+  get("downloadStokes").click();
+  assert.match(get("downloadError").textContent,/Stokes ZIP.*available.*again/);
+  assert.equal(get("downloadError").hidden,false);
+  assert.equal(get("downloadStokes").disabled,false);
+  assert.equal(window.dispatchEvent(new Event("beforeunload",{cancelable:true})),false);
+  assert.deepEqual(downloads,[]);
+  url.mock.restore();
+  get("downloadStokes").click();
+  assert.equal(get("downloadError").hidden,true);
+  assert.deepEqual(downloads,["pocket-pol-2spp-stokes.zip"]);
+  assert.equal(window.dispatchEvent(new Event("beforeunload",{cancelable:true})),true);
 });

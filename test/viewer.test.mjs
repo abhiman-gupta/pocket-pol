@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
+import {displayDefaults} from "../web/display.mjs";
+import {defaultScene} from "../web/scene.mjs";
 
 const html = await readFile(new URL("../web/index.html",import.meta.url),"utf8");
 
 // Run the real viewer and export handlers. Hold worker responses so tests can
 // stop a scene change both before and after a worker has been asked to stop.
-async function viewer(t) {
+async function viewer(t,saved) {
   const elements = new Map(), workers = [];
   const get = id => elements.get(id);
   class Element extends EventTarget {
@@ -34,7 +36,7 @@ async function viewer(t) {
     messages = [];
     constructor() {workers.push(this);}
     postMessage(data) {this.messages.push(structuredClone(data));}
-    send(data) {this.onmessage({data});}
+    send(data) {this.onmessage({data:{jobId:this.messages.at(-1)?.jobId,...data}});}
     frame(samples,renderMs = 1) {
       const {settings,samples:target} = this.messages.findLast(message => message.type==="fresh");
       this.send({type:"frame",backend:"CPU",renderMs,remaining:target-samples,
@@ -44,7 +46,7 @@ async function viewer(t) {
   const globals = {
     Worker,ImageData:class {},Option:class {},ResizeObserver:class {observe(){}},
     window:new Element(),location:{search:""},matchMedia:() => new Element(),
-    history:{replaceState(value) {this.state = structuredClone(value);}},
+    history:{state:{pocketPol:saved},replaceState(value) {this.state = structuredClone(value);}},
     document:{getElementById:get,createElement:() => new Element(),fonts:new Element(),querySelectorAll:() => []},
   };
   for (const [name,value] of Object.entries(globals)) {
@@ -62,6 +64,7 @@ async function viewer(t) {
     return timer;
   });
   t.mock.method(globalThis,"clearTimeout",timer => timers.delete(timer));
+  if (saved) t.mock.method(performance,"getEntriesByType",() => [{type:"back_forward"}]);
   await import("../web/app.mjs?test="+encodeURIComponent(t.name));
   const flushDepth = () => {
     const timer = [...timers].find(timer => timer.ms===250);
@@ -279,6 +282,21 @@ test("unpolarized light edits retain samples, timing and exports until polarizat
   assert.match(get("exportStatus").textContent,/scene has changed/);
 });
 
+test("a restored CPU choice survives navigation while WebGPU is still opening",async t => {
+  const saved = {scene:defaultScene,samples:16,cpuTarget:16,
+    display:{...displayDefaults("rgbIntensity"),channel:"rgb"},showColorbar:true};
+  const {get,workers} = await viewer(t,saved);
+  assert.equal(workers[0].messages[0].cpuLimit,16);
+  assert.equal(workers[0].messages[0].forceCpu,false);
+  window.emit("pagehide");
+  assert.equal(history.state.pocketPol.cpuTarget,16);
+  workers[0].frame(16);
+  get("spp").value = "256";
+  get("spp").emit("change");
+  assert.equal(workers[0].messages.at(-1).cpuLimit,8);
+  assert.equal(history.state.pocketPol.cpuTarget,undefined);
+});
+
 test("a failed batch restores the retained camera and drops deferred edits before export",async t => {
   const {get,workers,timers} = await viewer(t);
   const worker = workers[0];
@@ -300,4 +318,106 @@ test("a failed batch restores the retained camera and drops deferred edits befor
   assert.deepEqual(history.state.pocketPol.scene,worker.messages[0].settings);
   get("exportStart").click();
   assert.deepEqual(workers[1].messages[0].settings,worker.messages[0].settings);
+});
+
+test("Stop and batch failure restore the pending sample count in the form and history",async t => {
+  const {get,workers} = await viewer(t);
+  const worker = workers[0],spp = get("spp");
+  for (const failed of [false,true]) {
+    worker.frame(1);
+    spp.value = "256";
+    spp.emit("change");
+    assert.equal(history.state.pocketPol.samples,256);
+    assert.equal(worker.messages.at(-1).type,"stop");
+    if (failed) worker.send({type:"error",message:"Batch failed"});
+    else get("stopRender").click();
+    worker.send({type:"stopped"});
+    assert.equal(spp.valueAsNumber,64);
+    assert.equal(history.state.pocketPol.samples,64);
+    assert.equal(get("stopRender").hidden,true);
+    if (!failed) spp.emit("change");
+  }
+});
+
+test("scene edits with invalid SPP leave the active worker and controls alone",async t => {
+  const {get,workers,flushDepth} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(3);
+  get("spp").value = "";
+  get("spp").validity.valid = false;
+  get("spp").emit("input");
+  get("depthUp").click();
+  flushDepth();
+  get("stage").emit("keydown",{key:"ArrowLeft"});
+  get("distance").value = 3;
+  get("distance").emit("input");
+  get("distance").emit("change");
+  get("stage").emit("pointerdown",{pointerId:1,isPrimary:true,button:0,clientX:50,clientY:50});
+  get("stage").emit("pointermove",{pointerId:1,clientX:20,clientY:60});
+  get("stage").emit("lostpointercapture",{pointerId:1});
+  assert.deepEqual(worker.messages.map(m => m.type),["fresh"]);
+  assert.equal(get("status").textContent,"Rendering · 3 / 64 SPP");
+  assert.equal(get("sppError").hidden,false);
+  assert.equal(get("depthValue").value,4);
+  assert.equal(Number(get("distance").value),1);
+  assert.equal(get("reset").disabled,true);
+  worker.frame(64);
+  assert.equal(get("status").textContent,"Ready · 64 SPP");
+});
+
+test("a second finger can orbit after a slider starts without stealing an existing orbit",async t => {
+  const {get,workers} = await viewer(t);
+  const worker = workers[0],stage = get("stage");
+  worker.frame(64);
+  get("source_dop").value = .5;
+  get("source_dop").emit("input");
+  const touch = {pointerType:"touch",isPrimary:false,button:0,clientX:30,clientY:40};
+  for (const pointerId of [2,3]) stage.emit("pointerdown",{...touch,pointerId});
+  stage.emit("pointermove",{...touch,pointerId:2,clientX:102});
+  stage.emit("pointermove",{...touch,pointerId:3,clientX:300});
+  get("source_dop").emit("pointerup");
+  worker.send({type:"preview"});
+  assert.equal(worker.messages.at(-1).type,"preview");
+  stage.emit("lostpointercapture",{pointerId:2});
+  worker.send({type:"preview"});
+  const last = worker.messages.at(-1);
+  assert.equal(last.type,"fresh");
+  assert.equal(last.settings.yaw,-14.4);
+  assert.equal(last.settings.source_dop,.5);
+  assert.equal(worker.messages.filter(m => m.type==="fresh").length,2);
+});
+
+test("a full camera turn and a half turn of linear polarization keep the export current",async t => {
+  const {get,workers} = await viewer(t);
+  const worker = workers[0];
+  const edit = (name,value) => {
+    get(name).value = value;
+    get(name).emit("input");
+    get(name).emit("change");
+  };
+  worker.frame(64);
+  edit("source_aolp",-90);
+  edit("source_dop",1);
+  worker.send({type:"preview"});
+  worker.frame(64);
+  get("exportStart").click();
+  workers[1].frame(64);
+  const count = worker.messages.length;
+  edit("source_aolp",90);
+  assert.equal(worker.messages.length,count);
+  for (const key of ["ArrowRight","ArrowLeft"]) {
+    for (let i=0;i<75;i++) {
+      get("stage").emit("keydown",{key});
+      worker.frame(64);
+    }
+    assert.equal(history.state.pocketPol.scene.yaw,0);
+    assert.equal(get("reset").disabled,true);
+    get("exportOpen").click();
+    assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+    get("exportClose").click();
+  }
+  edit("source_aolp",89.9);
+  assert.equal(worker.messages.at(-1).type,"preview");
+  get("exportOpen").click();
+  assert.match(get("exportStatus").textContent,/scene has changed/);
 });

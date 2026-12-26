@@ -773,12 +773,22 @@ dt, .hint { color: var(--muted); }
 }
 
 /* Short desktop windows: tighten the header so the image, its buttons, and the distance slider fit without scrolling. */
-@media (min-width: 821px) and (max-height: 760px) {
+@media (min-width: 821px) and (max-height: 780px) {
   .window { --chrome: 196px; padding-top: 14px; row-gap: 14px; }
   .page-title { font-size: 2.25rem; }
   .page-subtitle { margin-top: 4px; font-size: .9375rem; }
   .window { --scene-size: 1.0625rem; --scene-gap: 8px; }
   .viewer-footer { min-height: 48px; padding-top: 8px; }
+  /* With the legend below the image, the side gutter no longer limits
+     the square's height. Reserve the controls and any visible legend. */
+  .viewer { --below-image: 236px; }
+  .viewer:has(.colorbar:not(.off)) { --below-image: 300px; }
+  @container viewer (max-width: 500px) {
+    .scene-name, #stage, .colorbar, .viewer-footer, .distance-control {
+      width: clamp(300px, 100dvh - var(--below-image), 100%);
+      justify-self: center;
+    }
+  }
 }
 
 /* Small images: the channel hint drops under the switch and points up at it. */

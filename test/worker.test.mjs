@@ -165,3 +165,19 @@ test("GPU adapter diagnostics describe the actual selection attempt",async () =>
     assert.deepEqual(reasons,[expected]);
   }
 });
+
+test("worker replies belong to their export, including Stop after the final batch",async () => {
+  const worker = workerHarness();
+  await worker.send("fresh",{jobId:7,samples:1});
+  await worker.batch();
+  await worker.send("stop",{jobId:7});
+  await worker.send("fresh",{jobId:8,samples:1});
+  await worker.send("stop",{jobId:7});
+  worker.gpuEstimates[1].beforeBatch = () => {throw new Error("device lost");};
+  await worker.batch();
+  await worker.send("fresh",{jobId:9,samples:1,forceCpu:true});
+  worker.cpuEstimates.at(-1).addSamples = () => {throw new Error("batch failed");};
+  await worker.batch();
+  assert.deepEqual(worker.messages.map(({type,jobId}) => [type,jobId]),
+    [["frame",7],["stopped",7],["fallback",8],["frame",8],["error",9]]);
+});

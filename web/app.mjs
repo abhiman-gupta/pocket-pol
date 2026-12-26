@@ -1,16 +1,20 @@
-import {affectsRender,clamp,defaultScene,sameScene} from "./scene.mjs?v=63";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=63";
-import {setupExport,validSampleCount} from "./export.mjs?v=63";
+import {affectsRender,clamp,defaultScene,sameScene} from "./scene.mjs?v=64";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=64";
+import {setupExport,validSampleCount} from "./export.mjs?v=64";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=63",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=64",import.meta.url);
 let worker;
 const controls = {};
 const forceCpu = new URLSearchParams(location.search).get("backend")==="cpu";
+const saved = performance.getEntriesByType("navigation")[0]?.type==="back_forward" && history.state?.pocketPol;
 const cpuSamples = 8;
+// A count previously chosen on CPU is intentional. Try WebGPU again on Back,
+// but retain that choice even if the user leaves while the adapter is opening.
+const cpuLimitFor = samples => saved?.cpuTarget===samples ? samples : cpuSamples;
 let cpuFallback = forceCpu;
 if (forceCpu) el("spp").value = cpuSamples;
 let frame;
@@ -98,8 +102,7 @@ function readSettings() {
 }
 
 function restoreScene(settings) {
-  yaw = settings.yaw;
-  pitch = settings.pitch;
+  setOrbit(settings.yaw,settings.pitch);
   for (const id of sceneSliders) updateSlider(id,settings[id]);
   setDepth(settings.max_depth);
 }
@@ -123,7 +126,9 @@ function updateButtons() {
   el("progress").classList.toggle("active",running);
   const queued = cameraRenderPending || renderTimer!==undefined;
   el("stopRender").hidden = Boolean(drag) || (!queued && (!running || stopping));
-  for (const button of document.querySelectorAll("[data-spp]")) button.setAttribute("aria-pressed",String(button.dataset.spp===spp.value));
+  for (const button of document.querySelectorAll("[data-spp]")) {
+    button.setAttribute("aria-pressed",String(valid && Number(button.dataset.spp)===spp.valueAsNumber));
+  }
   const depth = Number(el("max_depth").value);
   el("depthDown").disabled = depth<=1;
   el("depthUp").disabled = depth>=64;
@@ -200,9 +205,10 @@ function updateDisplayControls() {
   display.map = available.includes(previousMap) ? previousMap : displayDefaults(display.filter).map;
   el("map").value = display.map;
   el("log").checked = display.log;
-  el("minimum").value = display.minimum;
-  el("maximum").value = display.maximum;
-  el("rangeError").hidden = true;
+  const range = display.rangeDraft ?? display;
+  el("minimum").value = range.minimum;
+  el("maximum").value = range.maximum;
+  el("rangeError").hidden = !display.rangeDraft;
   updateLogSuggestion();
 }
 
@@ -312,13 +318,20 @@ function draw() {
   context.putImageData(new ImageData(displayPixels(image,display),image.size,image.size),0,0);
 }
 
+// Reject a scene edit before stopping a valid render or starting a preview.
+// Recheck when a queued render reaches the worker, since the form can change.
+function canRenderScene() {
+  if (validSampleCount(el("spp"))) return true;
+  if (renderSettings) restoreScene(renderSettings);
+  updateButtons();
+  return false;
+}
+
 function begin() {
   if (running) return;
   const spp = el("spp");
-  if (!validSampleCount(spp)) {
-    if (renderSettings) restoreScene(renderSettings);
+  if (!canRenderScene()) {
     showStopped();
-    updateButtons();
     return;
   }
   requested = spp.valueAsNumber;
@@ -338,7 +351,7 @@ function begin() {
   el("stageMessage").hidden = false;
   setStatus("Rendering · "+samplesText(0,requested));
   updateButtons();
-  sendToWorker({type:"fresh",settings:renderSettings,samples:requested,forceCpu:cpuFallback,cpuLimit:cpuSamples});
+  sendToWorker({type:"fresh",settings:renderSettings,samples:requested,forceCpu:cpuFallback,cpuLimit:cpuLimitFor(requested)});
 }
 
 function fail(message) {
@@ -409,7 +422,7 @@ function onWorkerMessage({data}) {
         const done = frame?.samples ?? 0;
         el("progress").value = done/requested;
         if (!stopping) setStatus("Rendering · "+samplesText(done,requested));
-      } else if (spp.valueAsNumber>cpuSamples) {
+      } else if (spp.valueAsNumber>cpuLimitFor(spp.valueAsNumber)) {
         // A preview can also discover that WebGPU is unavailable.
         spp.value = cpuSamples;
       }
@@ -481,6 +494,10 @@ function stop() {
 function cancelPendingScene() {
   if (renderSettings && (renderTimer!==undefined || cameraRenderPending || drag)) {
     restoreScene(renderSettings);
+    // A queued sample change belongs to the cancelled request. Leave an
+    // unfinished number edit alone until the user corrects it.
+    const spp = el("spp");
+    if (validSampleCount(spp) && spp.valueAsNumber!==requested) spp.value = requested;
   }
   clearTimeout(renderTimer);
   renderTimer = undefined;
@@ -513,6 +530,7 @@ function renderSamples() {
     requested = frame.samples;
     el("progress").value = 1;
     setStatus("Ready · "+samplesText(requested));
+    saveView();
     return;
   }
   renderCamera();
@@ -556,9 +574,15 @@ for (const [id,{field}] of Object.entries(controls)) {
   field.addEventListener("input",() => {
     updateSlider(id);
     if (sceneSliders.includes(id)) {
-      if (!affectsRender(id,readSettings())) {
+      const settings = readSettings();
+      if (!affectsRender(id,settings)) {
         // Also remember this choice if Stop later restores the current scene.
         if (renderSettings && !affectsRender(id,renderSettings)) renderSettings[id] = Number(field.value);
+        return;
+      }
+      // Home/End can move directly between the two equivalent ±90° endpoints.
+      if (id==="source_aolp" && !drag && renderSettings && sameScene(renderSettings,settings)) {
+        renderSettings[id] = settings[id];
         return;
       }
       movingSliders.add(field);
@@ -591,7 +615,13 @@ function readRange() {
 for (const id of ["minimum","maximum"]) el(id).addEventListener("input",() => {
   const range = readRange();
   el("rangeError").hidden = Boolean(range);
-  if (range) Object.assign(display,range);
+  if (range) {
+    delete display.rangeDraft;
+    Object.assign(display,range);
+  } else {
+    // Keep unfinished input separate from the last usable display scale.
+    display.rangeDraft = {minimum:el("minimum").value,maximum:el("maximum").value};
+  }
   updateLogSuggestion();
   if (!range) return;
   saveView();
@@ -608,9 +638,11 @@ function syncChannelSwitches() {
 }
 for (const group of [viewSwitch,el("cardSwitch")]) group.addEventListener("change",event => {
   hideOrbitHint();
+  const wasRgb = display.channel==="rgb";
   display.channel = event.target.value === "rgb" ? "rgb" : Number(event.target.value);
   syncChannelSwitches();
-  updateFilterOptions();
+  if (wasRgb!==(display.channel==="rgb")) updateFilterOptions();
+  else updateLogSuggestion();
   draw();
 });
 // Keep presses and arrow keys on the switch from orbiting the camera.
@@ -637,6 +669,7 @@ function advanceCameraRender() {
 }
 
 function previewScene() {
+  if (!canRenderScene()) return;
   if (!drag) {
     drag = {};
     cameraRenderPending = false;
@@ -650,6 +683,7 @@ function previewScene() {
 function renderCamera() {
   clearTimeout(renderTimer);
   renderTimer = undefined;
+  if (running && !canRenderScene()) return;
   cameraRenderPending = true;
   stop();
   advanceCameraRender();
@@ -666,12 +700,16 @@ function hideOrbitHint() {
 
 // Keep reversible input exact for scene comparisons, including after a fractional drag.
 function setOrbit(nextYaw,nextPitch) {
-  yaw = Math.round(nextYaw*1e6)/1e6;
+  // Wrap in integer microdegrees so a complete revolution lands exactly at zero.
+  const turn = 360*1e6;
+  const angle = Math.round(nextYaw*1e6);
+  yaw = (angle-turn*Math.round(angle/turn))/1e6;
   pitch = Math.round(clamp(nextPitch,-80,80)*1e6)/1e6;
 }
 
 stage.addEventListener("pointerdown",event => {
-  if (orbit || !event.isPrimary || event.button!==0) return;
+  // The first finger may already be holding a slider outside the image.
+  if (orbit || event.button!==0 || (!event.isPrimary && event.pointerType!=="touch")) return;
   hideOrbitHint();
   orbit = {id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false};
   stage.setPointerCapture(event.pointerId);
@@ -744,8 +782,9 @@ for (const field of document.querySelectorAll("input, select")) field.autocomple
 let lastSaved;
 function saveView() {
   const spp = el("spp");
+  const samples = validSampleCount(spp) ? spp.valueAsNumber : requested;
   const pocketPol = {
-    scene:exportSettings(),samples:validSampleCount(spp) ? spp.valueAsNumber : requested,
+    scene:exportSettings(),samples,cpuTarget:cpuFallback || saved?.cpuTarget===samples ? samples : undefined,
     display,filterMemory,showColorbar:el("showColorbar").checked,
   };
   const serialized = JSON.stringify(pocketPol);
@@ -760,7 +799,6 @@ function saveView() {
 }
 window.addEventListener("change",saveView);
 window.addEventListener("pagehide",saveView);
-const saved = performance.getEntriesByType("navigation")[0]?.type==="back_forward" && history.state?.pocketPol;
 if (saved) {
   restoreScene(saved.scene);
   el("spp").value = saved.samples;

@@ -1,8 +1,8 @@
 import {availableParallelism} from "node:os";
 import {readFile} from "node:fs/promises";
 import {Worker,isMainThread,parentPort,workerData} from "node:worker_threads";
-import {Estimate} from "./renderer.mjs?v=63";
-import {openGpu} from "./gpu.mjs?v=63";
+import {Estimate} from "./renderer.mjs?v=64";
+import {openGpu} from "./gpu.mjs?v=64";
 
 export const defaultWorkers = Math.min(8,availableParallelism());
 
@@ -11,6 +11,7 @@ export const defaultWorkers = Math.min(8,availableParallelism());
 const tileEntry = new URL("data:text/javascript,"+encodeURIComponent("import "+JSON.stringify(import.meta.url)));
 
 export async function renderHeadlessGpu(settings,seed,target,onProgress) {
+  const scene = {...settings};
   let dawn;
   try {
     dawn = await import("webgpu");
@@ -24,7 +25,7 @@ export async function renderHeadlessGpu(settings,seed,target,onProgress) {
   let estimate;
   let frame;
   try {
-    estimate = await gpu.newEstimate(settings,seed);
+    estimate = await gpu.newEstimate(scene,seed);
     let batch = 8;
     while (estimate.samples < target) {
       const count = Math.min(batch,target-estimate.samples);

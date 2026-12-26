@@ -4,11 +4,11 @@ import {constants} from "node:fs";
 import {access,chmod,copyFile,link,lstat,mkdir,mkdtemp,open,readlink,realpath,rename,rm,rmdir,unlink,writeFile} from "node:fs/promises";
 import {basename,dirname,isAbsolute,join,sep} from "node:path";
 import {deflateSync} from "node:zlib";
-import {defaultScene} from "./scene.mjs?v=63";
-import {exportChannels} from "./renderer.mjs?v=63";
-import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=63";
-import {displayDefaults,displayPixels,filters} from "./display.mjs?v=63";
-import {crc32} from "./files.mjs?v=63";
+import {defaultScene} from "./scene.mjs?v=64";
+import {exportChannels} from "./renderer.mjs?v=64";
+import {defaultWorkers,renderHeadless,renderHeadlessGpu} from "./headless.mjs?v=64";
+import {displayDefaults,displayPixels,filters} from "./display.mjs?v=64";
+import {crc32} from "./files.mjs?v=64";
 
 const usage = `Usage: node render.mjs --scene cornell --spp 256 --out cornell
 Options:

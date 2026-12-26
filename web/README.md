@@ -16,7 +16,9 @@ The browser renders RGB polarized channels at 512 × 512 pixels. The default is 
 
 **Scene controls.** Drag the image or use the arrow keys to orbit. Adjust camera distance below the image. **Reset camera** restores the default view. At close range, the camera moves toward its target to clear solid blocks and avoid views filled by the back of the lamp or the underside of a block. The drag hint fades at the first interaction. The (?) buttons explain lighting, filters and path depth.
 
-The light starts unpolarized. At 0% degree of polarization (DoP), you can set the angle and ellipticity for later without interrupting the render. At either circular endpoint, the angle has no effect. Changes that affect the scene start a new render when you release the last control. While you drag, the viewer shows smoothed four-sample previews at quarter resolution on WebGPU or up to 64 × 64 on CPU. You can also change max path depth or the sample count. **Stop** keeps the partial image. If a pending edit is cancelled, the sample count is invalid or a batch fails, the viewer restores the settings of the image it keeps.
+The light starts unpolarized. At 0% degree of polarization (DoP), you can set the angle and ellipticity for later without interrupting the render. At either circular endpoint, the angle has no effect. The two angle endpoints (−90° and +90°) describe the same polarization axis.
+
+You can orbit with one finger and drag a slider with another, in either order. While you drag, the viewer shows smoothed four-sample previews at quarter resolution on WebGPU or up to 64 × 64 on CPU. Changes that affect the scene start a new render when you release the last control. You can also change max path depth or the sample count. **Stop** keeps the partial image. Cancelling a pending change restores the retained scene and its sample target. If the sample field is invalid, scene edits leave the active render running.
 
 **Display controls.** The RGB / R / G / B switches on the image and in Image Filters stay in sync. Choosing a single-channel filter from RGB selects green. RGB Intensity and RGB Analyzer switch back to RGB. Changing the filter, analyzer angle (−90° to +90°), color map, range or log scale updates the accumulated image without rendering again. Switching to RGB and back preserves the scalar display adjustments. The viewer saves the latest scene and display settings for Back and Forward.
 
@@ -24,9 +26,9 @@ The colorbar moves below the image when the viewer is narrow. Log scales label p
 
 **Export.** Start a separate render with its own sample count and close the dialog to keep exploring. The export has its own **Stop** button. Download a PNG of the current filter or a ZIP containing float32 Stokes channels and JSON metadata. While a render is running or its result has yet to be downloaded, Pocket Pol asks the browser to warn before leaving the page. Keep the tab open until you have the files you need.
 
-If a replacement stops or fails before its first frame, the previous result remains available. After the first frame, a failed export retains the partial image and its Stokes data. The dialog identifies the available result and warns when the scene has changed. An invalid range blocks only the PNG download. If PNG encoding fails, you can retry without another render.
+If you stop a replacement while the dialog still reports zero completed samples, the previous result remains available even if a batch is finishing. You also keep that result if the replacement fails before its first frame. After the first frame, a stopped or failed export retains its partial image and Stokes data. The dialog describes the available result and warns when the scene has changed. Invalid ranges stay visible when switching color channels and block only PNG downloads. If creating the PNG or Stokes ZIP fails, you can retry without another render.
 
-If WebGPU becomes unavailable after the viewer has accumulated at least 8 samples per pixel, it keeps all completed samples. Earlier failures use the CPU to finish up to 8 samples per pixel. Background exports retain their full target. Timing estimates use measurements for the selected scene and renderer.
+If WebGPU becomes unavailable after the viewer has accumulated at least 8 samples per pixel, it keeps all completed samples. Earlier failures normally use the CPU to finish up to 8 samples per pixel. Back and Forward preserve sample counts you chose while using the CPU, even if the browser reloads the viewer and checks for WebGPU again. Background exports retain their full target. Timing estimates use measurements for the selected scene and renderer.
 
 The browser selects hardware WebGPU automatically. Append `?stats` to the app URL to show the active renderer, timings, and any GPU fallback note. The CPU fallback runs in a worker. To compare on the same device, append `?backend=cpu` to the app URL.
 
@@ -66,7 +68,7 @@ GitHub Pages serves the public app at [pocket-pol.abhimangupta.com](https://pock
 Every relative module import, the worker and shader URLs, and the stylesheet and script links in `index.html` and `credits.html` share one `?v=` cache-busting number. Raise it everywhere at once before publishing a change:
 
 ```sh
-perl -pi -e 's/\?v=\d+/?v=64/g' web/*.mjs web/*.html
+perl -pi -e 's/\?v=\d+/?v=65/g' web/*.mjs web/*.html
 ```
 
 Both pages carry a Content Security Policy that allows only the site's own scripts, workers, and shader fetches, plus Google Fonts for the stylesheet and font files. Update it if the app starts loading anything from another origin.
