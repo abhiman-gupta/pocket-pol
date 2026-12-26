@@ -1,11 +1,12 @@
-import {Estimate} from "./renderer.mjs?v=61";
-import {openGpu} from "./gpu.mjs?v=61";
+import {Estimate} from "./renderer.mjs?v=62";
+import {openGpu} from "./gpu.mjs?v=62";
 
 let gpu;
 let fallbackReason;
 let estimate;
 let lastGpuFrame;
 let target = 0;
+let cpuLimit;
 let timer;
 let inFlight = false;
 let stopping = false;
@@ -16,17 +17,25 @@ function getGpu() {
   return gpu;
 }
 
+// The viewer limits its first CPU render. Exports keep their requested target.
+// Decide here, before doing any CPU work, so the progress and film always agree.
+function reportFallback() {
+  if (cpuLimit!==undefined) target = Math.min(target,Math.max(cpuLimit,lastGpuFrame?.samples ?? 0));
+  postMessage({type:"fallback",message:fallbackReason,target});
+}
+
 function gpuFailed(error) {
   fallbackReason = error.message;
   const failed = gpu;
   gpu = Promise.resolve(null);
   void failed?.then(renderer => renderer?.dispose(),() => {});
-  postMessage({type:"fallback",message:fallbackReason});
+  reportFallback();
 }
 
 function releaseEstimate() {
   estimate?.dispose?.();
   estimate = lastGpuFrame = undefined;
+  cpuLimit = undefined;
   target = 0;
 }
 
@@ -49,21 +58,25 @@ async function nextBatch() {
     let frame;
     if (estimate.backend === "WebGPU") {
       try {
-        frame = !count && lastGpuFrame ? lastGpuFrame : await estimate.addSamples(count);
+        frame = await estimate.addSamples(count);
       } catch (error) {
         gpuFailed(error);
-        // GPU batches can be 64 samples; one CPU sample at 256 × 256 takes ~0.3 s, so restart small.
-        count = Math.min(count,1);
-        const cpu = new Estimate(estimate.settings);
-        if (lastGpuFrame) {
-          const {pixels,samples,batches} = lastGpuFrame;
-          cpu.samples = samples;
-          cpu.batches = batches.slice();
-          for (let i=0; i<pixels.length; i++) cpu.sum[i] = pixels[i]*samples;
+        if (lastGpuFrame?.samples===target) {
+          frame = lastGpuFrame;
+        } else {
+          // Restart with a single CPU sample, even if the failed GPU batch was large.
+          count = 1;
+          const cpu = new Estimate(estimate.settings);
+          if (lastGpuFrame) {
+            const {pixels,samples,batches} = lastGpuFrame;
+            cpu.samples = samples;
+            cpu.batches = batches.slice();
+            for (let i=0; i<pixels.length; i++) cpu.sum[i] = pixels[i]*samples;
+          }
+          estimate.dispose();
+          estimate = cpu;
+          lastGpuFrame = undefined;
         }
-        estimate.dispose();
-        estimate = cpu;
-        lastGpuFrame = undefined;
       }
     }
     if (!frame) {
@@ -129,18 +142,15 @@ self.onmessage = async ({data}) => {
     if (!inFlight) finishStop();
     return;
   }
-  if (data.type === "cap") {
-    target = Math.min(target,data.samples);
-    return;
-  }
   if (data.type !== "fresh") return;
   inFlight = true;
   releaseEstimate();
   target = data.samples;
+  cpuLimit = data.cpuLimit;
   if (!data.forceCpu) {
     try {
       estimate = await (await getGpu())?.newEstimate(data.settings);
-      if (!estimate) postMessage({type:"fallback",message:fallbackReason});
+      if (!estimate) reportFallback();
     } catch (error) {
       gpuFailed(error);
     }

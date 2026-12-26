@@ -16,11 +16,14 @@ async function viewer(t) {
     classList = {add(){},remove(){},toggle(){}};
     style = {setProperty(){}};
     getContext() {return {clearRect(){},putImageData(){},fillRect(){}};}
+    querySelector() {return {};}
+    setPointerCapture() {}
     append() {}
     replaceChildren() {}
     setAttribute() {}
     showModal() {this.open = true;}
-    emit(name) {this.dispatchEvent(new Event(name));}
+    close() {this.open = false;}
+    emit(name,fields) {this.dispatchEvent(Object.assign(new Event(name),fields));}
     click() {this.emit("click");}
   }
   for (const [,id] of html.matchAll(/\bid="([^"]+)"/g)) new Element().id = id;
@@ -32,15 +35,15 @@ async function viewer(t) {
     constructor() {workers.push(this);}
     postMessage(data) {this.messages.push(structuredClone(data));}
     send(data) {this.onmessage({data});}
-    frame(samples) {
-      const {settings} = this.messages[0];
-      this.send({type:"frame",backend:"CPU",renderMs:1,remaining:64-samples,
+    frame(samples,renderMs = 1) {
+      const {settings,samples:target} = this.messages.findLast(message => message.type==="fresh");
+      this.send({type:"frame",backend:"CPU",renderMs,remaining:target-samples,
         frame:{settings,size:1,channels:3,pixels:new Float32Array(12),samples}});
     }
   }
   const globals = {
     Worker,ImageData:class {},Option:class {},ResizeObserver:class {observe(){}},
-    location:{search:""},matchMedia:() => new Element(),
+    window:new Element(),location:{search:""},matchMedia:() => new Element(),
     document:{getElementById:get,createElement:() => new Element(),fonts:new Element(),querySelectorAll:() => []},
   };
   for (const [name,value] of Object.entries(globals)) {
@@ -59,7 +62,12 @@ async function viewer(t) {
   });
   t.mock.method(globalThis,"clearTimeout",timer => timers.delete(timer));
   await import("../web/app.mjs?test="+encodeURIComponent(t.name));
-  return {get,workers,timers};
+  const flushDepth = () => {
+    const timer = [...timers].find(timer => timer.ms===250);
+    assert.ok(timers.delete(timer));
+    timer.callback();
+  };
+  return {get,workers,timers,flushDepth};
 }
 
 test("Stop cancels queued depth edits and exports the retained frame's scene",async t => {
@@ -107,4 +115,126 @@ test("a near-integer sample count shows an error without interrupting the active
   assert.equal(get("sppError").hidden,true);
   workers[0].send({type:"stopped"});
   assert.equal(workers[0].messages.at(-1).samples,4);
+});
+
+test("an invalid SPP edit cannot export pending depth or leave the retained scene out of sync",async t => {
+  const {get,workers,flushDepth} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(64);
+  get("spp").value = "";
+  get("spp").validity.valid = false;
+  get("spp").emit("input");
+  for (let i=0;i<3;i++) get("depthDown").click();
+  get("exportOpen").click();
+  get("exportStart").click();
+  assert.deepEqual(workers[1].messages[0].settings,worker.messages[0].settings);
+  flushDepth();
+  assert.equal(get("depthValue").value,4);
+  assert.equal(get("sppError").hidden,false);
+  assert.equal(get("depthDown").disabled,false);
+  assert.equal(get("stopRender").hidden,true);
+  assert.equal(worker.messages.length,1);
+  get("stage").emit("keydown",{key:"ArrowLeft"});
+  assert.equal(get("reset").disabled,true);
+  get("spp").value = 64;
+  get("spp").validity.valid = true;
+  get("spp").emit("input");
+  get("spp").emit("change");
+  assert.equal(get("status").textContent,"Ready · 64 SPP");
+  assert.equal(worker.messages.length,1);
+});
+
+for (const sliderFirst of [true,false]) {
+  test("a stationary touch and a slider commit once when the "+(sliderFirst ? "slider" : "image")+" releases first",async t => {
+    const {get,workers} = await viewer(t);
+    const worker = workers[0];
+    worker.frame(64);
+    get("stage").emit("pointerdown",{pointerId:1,isPrimary:true,button:0,clientX:50,clientY:50});
+    get("distance").value = 3.5;
+    get("distance").emit("input");
+    const imageUp = () => get("stage").emit("lostpointercapture",{pointerId:1});
+    const sliderUp = () => get("distance").emit("pointerup");
+    (sliderFirst ? sliderUp : imageUp)();
+    worker.send({type:"preview"});
+    assert.deepEqual(worker.messages.map(m => m.type),["fresh","preview"]);
+    (sliderFirst ? imageUp : sliderUp)();
+    get("distance").emit("change");
+    assert.deepEqual(worker.messages.map(m => m.type),["fresh","preview","fresh"]);
+    assert.equal(worker.messages.at(-1).settings.distance,3.5);
+    worker.frame(64);
+    assert.equal(get("reset").disabled,false);
+    get("exportStart").click();
+    assert.deepEqual(workers[1].messages[0].settings,worker.messages.at(-1).settings);
+  });
+}
+
+test("reversing keyboard orbits returns to the exact camera used by a previous export",async t => {
+  const {get,workers} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(64);
+  get("exportStart").click();
+  workers[1].frame(64);
+  for (const key of ["ArrowLeft","ArrowUp","ArrowRight","ArrowDown"]) {
+    for (let i=0;i<3;i++) {
+      get("stage").emit("keydown",{key});
+      worker.frame(64);
+    }
+  }
+  assert.deepEqual(worker.messages.at(-1).settings,worker.messages[0].settings);
+  assert.equal(get("reset").disabled,true);
+  get("exportOpen").click();
+  assert.doesNotMatch(get("exportStatus").textContent,/scene has changed/);
+});
+
+test("RGB round trips preserve scalar display adjustments and keep the current analyzer angle",async t => {
+  const {get,workers} = await viewer(t);
+  workers[0].frame(64);
+  function change(id,value) {
+    get(id).value = value;
+    get(id).emit("change");
+  }
+  change("filter","dop");
+  change("map","turbo");
+  get("log").checked = true;
+  get("log").emit("change");
+  get("minimum").value = 0.01;
+  get("maximum").value = 0.1;
+  get("maximum").emit("input");
+  change("viewSwitch","rgb");
+  assert.equal(get("filter").value,"rgbIntensity");
+  change("cardSwitch","1");
+  assert.equal(get("filter").value,"dop");
+  assert.equal(get("map").value,"turbo");
+  assert.equal(get("log").checked,true);
+  assert.equal(get("minimum").value,0.01);
+  assert.equal(get("maximum").value,0.1);
+  change("filter","analyzer");
+  change("viewSwitch","rgb");
+  assert.equal(get("filter").value,"rgbAnalyzer");
+  get("analyzer").value = 35;
+  get("analyzer").emit("input");
+  change("viewSwitch","0");
+  assert.equal(get("filter").value,"analyzer");
+  assert.equal(get("analyzer").value,35);
+  assert.equal(workers[0].messages.length,1);
+});
+
+test("a stopped first batch replaces the previous scene's timing",async t => {
+  const {get,workers,flushDepth} = await viewer(t);
+  const worker = workers[0];
+  worker.frame(64,64*300);
+  get("exportSpp").value = 16;
+  get("exportOpen").click();
+  assert.match(get("exportEstimate").textContent,/about 5 s/);
+  get("exportClose").click();
+  get("depthUp").click();
+  flushDepth();
+  get("exportOpen").click();
+  assert.match(get("exportEstimate").textContent,/Waiting for render timing/);
+  get("exportClose").click();
+  get("stopRender").click();
+  worker.frame(1,2450);
+  worker.send({type:"stopped"});
+  get("exportOpen").click();
+  assert.match(get("exportEstimate").textContent,/about 39 s/);
 });

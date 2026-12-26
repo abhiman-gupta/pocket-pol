@@ -734,6 +734,8 @@ dt, .hint { color: var(--muted); }
   .viewer-footer, .distance-control { grid-column: 1; }
   .scene-name, #stage { grid-column: 1; }
   .colorbar { grid-column: 2; }
+  /* Retain the default gutter without sizing the grid to a previous scale. */
+  .colorbar.off .bar-ticks output, .colorbar.off .bar-title { display: none; }
 }
 
 @media (max-width: 820px) {

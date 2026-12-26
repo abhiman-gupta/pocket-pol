@@ -1,12 +1,12 @@
-import {clamp,defaultScene} from "./scene.mjs?v=61";
-import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=61";
-import {setupExport,validSampleCount} from "./export.mjs?v=61";
+import {clamp,defaultScene} from "./scene.mjs?v=62";
+import {channelNames,colorbar,colorbarTicks,displayDefaults,displayPixels,filters,luminanceWeights,maps} from "./display.mjs?v=62";
+import {setupExport,validSampleCount} from "./export.mjs?v=62";
 
 const el = id => document.getElementById(id);
 const canvas = el("image");
 const context = canvas.getContext("2d",{alpha:false});
 const stage = el("stage");
-const workerUrl = new URL("./worker.mjs?v=61",import.meta.url);
+const workerUrl = new URL("./worker.mjs?v=62",import.meta.url);
 let worker;
 const controls = {};
 const narrow = matchMedia("(max-width: 540px)");
@@ -21,6 +21,8 @@ let running = false;
 let stopping = false;
 let requested = 0;
 let renderSettings;
+let orbit;
+const movingSliders = new Set();
 let drag;
 let yaw = defaultScene.yaw;
 let pitch = defaultScene.pitch;
@@ -96,6 +98,19 @@ function readSettings() {
   }));
 }
 
+function restoreScene(settings) {
+  yaw = settings.yaw;
+  pitch = settings.pitch;
+  for (const id of sceneSliders) updateSlider(id,settings[id]);
+  setDepth(settings.max_depth);
+}
+
+// If the pending scene cannot be rendered, Export must use the retained scene
+// even during the depth debounce or while a preview is finishing.
+function exportSettings() {
+  return renderSettings && !validSampleCount(el("spp")) ? renderSettings : readSettings();
+}
+
 const samplesText = (done,total) => (total===undefined ? done : done+" / "+total)+" SPP";
 
 function updateButtons() {
@@ -105,10 +120,10 @@ function updateButtons() {
   el("sppError").hidden = valid;
   const cameraDefault = yaw===defaultScene.yaw && pitch===defaultScene.pitch &&
     Number(controls.distance.field.value)===defaultScene.distance;
-  el("reset").disabled = cameraDefault || Boolean(drag?.moved);
+  el("reset").disabled = cameraDefault || Boolean(drag);
   el("progress").classList.toggle("active",running);
   const queued = cameraRenderPending || renderTimer!==undefined;
-  el("stopRender").hidden = Boolean(drag?.moved) || (!queued && (!running || stopping));
+  el("stopRender").hidden = Boolean(drag) || (!queued && (!running || stopping));
   for (const button of document.querySelectorAll("[data-spp]")) button.setAttribute("aria-pressed",String(button.dataset.spp===spp.value));
   const depth = Number(el("max_depth").value);
   el("depthDown").disabled = depth<=1;
@@ -156,20 +171,22 @@ function setFrame(next) {
 // Intensity and Analyzer to their counterparts, and switching straight back restores the filter
 // that was showing before.
 const counterpart = {rgbIntensity:"intensity",rgbAnalyzer:"analyzer",intensity:"rgbIntensity",analyzer:"rgbAnalyzer"};
-function updateFilterOptions(wanted = display.filter) {
+function updateFilterOptions() {
   const rgbFrame = frameChannels() === 3;
   const rgbView = rgbFrame && display.channel === "rgb";
   el("viewSwitch").hidden = el("cardSwitch").hidden = !rgbFrame;
   const entries = Object.entries(filters).filter(([,spec]) => rgbFrame || !spec.rgb);
   setOptions(el("filter"),entries.map(([id,spec]) => [id,spec.title]));
-  if (Boolean(filters[wanted].rgb) !== rgbView) {
-    const previous = wanted;
-    wanted = filterMemory?.to === wanted ? filterMemory.from : counterpart[wanted] ?? (rgbView ? "rgbIntensity" : "intensity");
-    filterMemory = {from:previous,to:wanted};
+  if (Boolean(filters[display.filter].rgb) !== rgbView) {
+    const previous = display;
+    const fallback = counterpart[display.filter] ?? (rgbView ? "rgbIntensity" : "intensity");
+    // Restore the map, log scale and range together with the previous filter.
+    selectFilter(filterMemory ?? displayDefaults(fallback));
+    filterMemory = previous;
+  } else {
+    el("filter").value = display.filter;
+    updateDisplayControls();
   }
-  el("filter").value = wanted;
-  if (wanted!==display.filter) changeFilter();
-  else updateDisplayControls();
 }
 
 function updateDisplayControls() {
@@ -190,11 +207,10 @@ function updateDisplayControls() {
   updateLogSuggestion();
 }
 
-function changeFilter() {
-  const next = displayDefaults(el("filter").value);
+function selectFilter(next) {
   display = {...next,channel:display.channel,exposure:display.exposure,angle:display.angle};
+  el("filter").value = display.filter;
   updateDisplayControls();
-  draw();
 }
 
 // Diffuse scenes polarize light only weakly, so a linear DoP scale looks almost black.
@@ -259,12 +275,12 @@ function draw() {
     hintShown = true;
     hintTimer = setTimeout(hideOrbitHint,8000);
   }
-  const showBar = Boolean(image) && !spec.rgb && el("showColorbar").checked;
-  // Keep the colorbar's space reserved so the image never shifts between filters.
+  // The legend describes the selected scale and stays in place between frames.
+  const showBar = !spec.rgb && el("showColorbar").checked;
   el("colorbar").classList.toggle("off",!showBar);
   el("colorbar").setAttribute("aria-hidden",String(!showBar));
   if (showBar) {
-    el("barTitle").textContent = spec.title+(image.channels===3 && display.channel!=="rgb" ? " ("+channelNames[display.channel]+" Channel)" : "");
+    el("barTitle").textContent = spec.title+(frameChannels()===3 && display.channel!=="rgb" ? " ("+channelNames[display.channel]+" Channel)" : "");
     const horizontal = narrow.matches;
     const range = [display.filter,display.log,display.minimum,display.maximum,horizontal].join("/");
     if (range!==barRange) {
@@ -299,6 +315,7 @@ function begin() {
   if (running) return;
   const spp = el("spp");
   if (!validSampleCount(spp)) {
+    if (renderSettings) restoreScene(renderSettings);
     showStopped();
     updateButtons();
     return;
@@ -320,7 +337,7 @@ function begin() {
   el("stageMessage").hidden = false;
   setStatus("Rendering · "+samplesText(0,requested));
   updateButtons();
-  sendToWorker({type:"fresh",settings:renderSettings,samples:requested,forceCpu:cpuFallback});
+  sendToWorker({type:"fresh",settings:renderSettings,samples:requested,forceCpu:cpuFallback,cpuLimit:cpuSamples});
 }
 
 function fail(message) {
@@ -366,7 +383,7 @@ function setSpeed(value) {
 
 function onWorkerMessage({data}) {
   if (data.type === "preview") {
-    if (previewRequest === drag && drag?.moved && data.frame) {
+    if (drag && previewRequest === drag && data.frame) {
       previewFrame = data.frame;
       draw();
     }
@@ -376,14 +393,19 @@ function onWorkerMessage({data}) {
   }
   if (data.type === "fallback") {
     console.warn("Pocket Pol is using its CPU renderer.",data.message);
-    // The CPU renderer is far slower, so drop to 8 SPP the first time it takes over.
     if (!cpuFallback) {
       cpuFallback = true;
       if (speed?.backend==="WebGPU") setSpeed(undefined);
-      if (el("spp").valueAsNumber>cpuSamples) el("spp").value = cpuSamples;
-      if (running && requested>cpuSamples) {
-        requested = cpuSamples;
-        sendToWorker({type:"cap",samples:cpuSamples});
+      const spp = el("spp");
+      if (running) {
+        if (spp.valueAsNumber===requested) spp.value = data.target;
+        requested = data.target;
+        const done = frame?.samples ?? 0;
+        el("progress").value = done/requested;
+        if (!stopping) setStatus("Rendering · "+samplesText(done,requested));
+      } else if (spp.valueAsNumber>cpuSamples) {
+        // A preview can also discover that WebGPU is unavailable.
+        spp.value = cpuSamples;
       }
       updateButtons();
     }
@@ -399,7 +421,7 @@ function onWorkerMessage({data}) {
   if (data.type === "stopped") {
     if (!stopping) return;
     running = stopping = false;
-    if (drag?.moved) setStatus(drag.slider ? "Light preview" : "Camera preview");
+    if (drag) setStatus(orbit?.moved ? "Camera preview" : "Preview");
     else if (!cameraRenderPending) showStopped();
     advanceCameraRender();
     return;
@@ -407,29 +429,30 @@ function onWorkerMessage({data}) {
   const first = !frame;
   const count = data.frame.samples-(frame?.samples ?? 0);
   setFrame(data.frame);
-  if (first || timing.backend!==data.backend) {
-    timing = {backend:data.backend,ms:0,samples:0,batches:0};
-    if (speed && speed.backend!==data.backend) setSpeed(undefined);
-  }
-  // Skip the first batch, which includes pipeline setup, unless it is the only one.
-  timing.batches++;
-  if (timing.batches>1 || !data.remaining) {
-    timing.ms += data.renderMs;
-    timing.samples += count;
-    if (timing.samples) setSpeed({msPerSample:timing.ms/timing.samples,backend:data.backend});
+  if (count>0) {
+    // The first batch is a useful estimate if stopped early. Exclude its setup
+    // cost from steady-state timing once later batches have arrived.
+    if (first || timing.backend!==data.backend) {
+      timing = {backend:data.backend,ms:0,samples:0};
+    } else {
+      timing.ms += data.renderMs;
+      timing.samples += count;
+    }
+    const msPerSample = timing.samples ? timing.ms/timing.samples : data.renderMs/count;
+    setSpeed({msPerSample,backend:data.backend,settings:frame.settings});
+    el("batch").textContent = data.renderMs.toFixed(2)+" ms";
   }
   el("completed").textContent = frame.samples+" SPP";
   el("backend").textContent = data.backend;
   el("dimensions").textContent = frame.size+" × "+frame.size;
-  el("batch").textContent = data.renderMs.toFixed(2)+" ms";
   el("delivery").textContent = Math.max(0,performance.timeOrigin+performance.now()-data.sentAt).toFixed(2)+" ms";
-  el("progress").value = 1-data.remaining/requested;
+  el("progress").value = frame.samples/requested;
   if (!data.remaining || first) updateLogSuggestion();
   draw();
   if (!data.remaining && !stopping) {
     running = false;
     setStatus("Ready · "+samplesText(frame.samples));
-  } else if (!stopping && !drag?.moved) {
+  } else if (!stopping && !drag) {
     setStatus("Rendering · "+samplesText(frame.samples,requested));
   }
   updateButtons();
@@ -453,10 +476,7 @@ el("stopRender").addEventListener("click",() => {
   // Cancel pending scene edits along with the queued render. Export reads these
   // controls, so they must describe the full-resolution frame we keep.
   if (renderSettings && (renderTimer!==undefined || cameraRenderPending)) {
-    yaw = renderSettings.yaw;
-    pitch = renderSettings.pitch;
-    for (const id of sceneSliders) updateSlider(id,renderSettings[id]);
-    setDepth(renderSettings.max_depth);
+    restoreScene(renderSettings);
   }
   clearTimeout(renderTimer);
   renderTimer = undefined;
@@ -480,7 +500,13 @@ function renderSamples() {
   if (!validSampleCount(spp)) return;
   if (spp.valueAsNumber===requested && (cameraRenderPending || (running && !stopping))) return;
   if (!running && el("error").hidden && frame?.samples===spp.valueAsNumber &&
-      JSON.stringify(frame.settings)===JSON.stringify(readSettings())) return;
+      JSON.stringify(frame.settings)===JSON.stringify(readSettings())) {
+    // Re-entering the count of a retained frame completes the request immediately.
+    requested = frame.samples;
+    el("progress").value = 1;
+    setStatus("Ready · "+samplesText(requested));
+    return;
+  }
   renderCamera();
 }
 el("estimateForm").addEventListener("submit",event => {event.preventDefault(); renderSamples();});
@@ -505,16 +531,25 @@ function stepDepth(delta) {
 el("depthDown").addEventListener("click",() => stepDepth(-1));
 el("depthUp").addEventListener("click",() => stepDepth(1));
 
-function finishSlider(event) {
-  if (drag?.slider!==event.currentTarget) return;
+// An orbit and one or more native sliders can be held by different fingers.
+// Share a preview, then commit the combined scene once the last input ends.
+function finishDrag() {
+  if (!drag || orbit || movingSliders.size) return;
   drag = undefined;
   renderCamera();
+}
+
+function finishSlider(event) {
+  if (movingSliders.delete(event.currentTarget)) finishDrag();
 }
 
 for (const [id,{field}] of Object.entries(controls)) {
   field.addEventListener("input",() => {
     updateSlider(id);
-    if (sceneSliders.includes(id)) previewSlider(field);
+    if (sceneSliders.includes(id)) {
+      movingSliders.add(field);
+      previewScene();
+    }
   });
   // A drag that ends at the initial value can release without a change event.
   if (sceneSliders.includes(id)) {
@@ -528,18 +563,22 @@ el("filter").addEventListener("change",() => {
     display.channel = rgbFilter ? "rgb" : 1;
     syncChannelSwitches();
   }
-  changeFilter();
+  selectFilter(displayDefaults(el("filter").value));
+  draw();
 });
 el("map").addEventListener("change",() => {display.map = el("map").value; draw();});
 el("log").addEventListener("change",() => {display.log = el("log").checked; updateLogSuggestion(); draw();});
 el("showColorbar").addEventListener("change",draw);
-for (const id of ["minimum","maximum"]) el(id).addEventListener("input",() => {
+function readRange() {
   const minimum = el("minimum").valueAsNumber;
   const maximum = el("maximum").valueAsNumber;
-  const valid = Number.isFinite(minimum) && Number.isFinite(maximum) && maximum>minimum && Number.isFinite(maximum-minimum);
-  el("rangeError").hidden = valid;
-  if (!valid) return;
-  Object.assign(display,{minimum,maximum});
+  if (maximum>minimum && Number.isFinite(maximum-minimum)) return {minimum,maximum};
+}
+for (const id of ["minimum","maximum"]) el(id).addEventListener("input",() => {
+  const range = readRange();
+  el("rangeError").hidden = Boolean(range);
+  if (!range) return;
+  Object.assign(display,range);
   draw();
 });
 
@@ -556,7 +595,6 @@ for (const group of [viewSwitch,el("cardSwitch")]) group.addEventListener("chang
   display.channel = event.target.value === "rgb" ? "rgb" : Number(event.target.value);
   syncChannelSwitches();
   updateFilterOptions();
-  updateLogSuggestion();
   draw();
 });
 // Keep presses and arrow keys on the switch from orbiting the camera.
@@ -564,14 +602,14 @@ for (const type of ["pointerdown","keydown"]) viewSwitch.addEventListener(type,e
 
 function advanceCameraRender() {
   if (!running && !previewRequest) {
-    if (drag?.moved && drag.previewDirty) {
+    if (drag?.previewDirty) {
       drag.previewDirty = false;
       previewRequest = drag;
       const settings = readSettings();
       // Quarter resolution with 4 samples costs the same as half resolution with 1, but is far less noisy.
       settings.size /= 4;
       sendToWorker({type:"preview",settings,samples:4,seed:0,forceCpu:cpuFallback});
-    } else if (!drag?.moved && cameraRenderPending) {
+    } else if (!drag && cameraRenderPending) {
       cameraRenderPending = false;
       previewFrame = undefined;
       updateButtons();
@@ -582,14 +620,12 @@ function advanceCameraRender() {
   updateButtons();
 }
 
-// Light and camera sliders preview live like orbiting: low-resolution single-sample frames while moving.
-function previewSlider(field) {
-  if (drag && !drag.slider) return;
+function previewScene() {
   if (!drag) {
-    drag = {slider:field,moved:true};
+    drag = {};
     cameraRenderPending = false;
     stop();
-    setStatus("Preview");
+    setStatus(orbit?.moved ? "Camera preview" : "Preview");
   }
   drag.previewDirty = true;
   advanceCameraRender();
@@ -611,46 +647,45 @@ function hideOrbitHint() {
   el("channelHint").classList.add("gone");
 }
 
+// Keep reversible input exact for scene comparisons, including after a fractional drag.
+function setOrbit(nextYaw,nextPitch) {
+  yaw = Math.round(nextYaw*1e6)/1e6;
+  pitch = Math.round(clamp(nextPitch,-80,80)*1e6)/1e6;
+}
+
 stage.addEventListener("pointerdown",event => {
-  if (!event.isPrimary || event.button!==0) return;
+  if (orbit || !event.isPrimary || event.button!==0) return;
   hideOrbitHint();
-  drag = {id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false};
+  orbit = {id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false};
   stage.setPointerCapture(event.pointerId);
 });
 stage.addEventListener("pointermove",event => {
-  if (drag?.id!==event.pointerId) return;
-  const dx = event.clientX-drag.x;
-  const dy = event.clientY-drag.y;
-  if (!drag.moved) {
+  if (orbit?.id!==event.pointerId) return;
+  const dx = event.clientX-orbit.x;
+  const dy = event.clientY-orbit.y;
+  if (!orbit.moved) {
     if (Math.hypot(dx,dy)<2) return;
-    drag.moved = true;
-    cameraRenderPending = false;
+    orbit.moved = true;
     stage.classList.add("orbiting");
-    stop();
-    setStatus("Camera preview");
   }
-  yaw = drag.yaw-dx*.2;
-  pitch = clamp(drag.pitch+dy*.2,-80,80);
-  drag.previewDirty = true;
-  advanceCameraRender();
+  setOrbit(orbit.yaw-dx*.2,orbit.pitch+dy*.2);
+  previewScene();
 });
 stage.addEventListener("lostpointercapture",event => {
-  if (drag?.id!==event.pointerId) return;
-  const {moved} = drag;
-  drag = undefined;
+  if (orbit?.id!==event.pointerId) return;
+  orbit = undefined;
   stage.classList.remove("orbiting");
-  if (moved) renderCamera();
+  finishDrag();
 });
 stage.addEventListener("keydown",event => {
-  if (drag) return;
+  if (orbit || drag) return;
   const delta = {ArrowLeft:[4.8,0],ArrowRight:[-4.8,0],ArrowUp:[0,-4.8],ArrowDown:[0,4.8],Home:[-yaw,-pitch]}[event.key];
   if (!delta) return;
   event.preventDefault();
   hideOrbitHint();
   const nextPitch = clamp(pitch+delta[1],-80,80);
   if (!delta[0] && nextPitch===pitch) return;
-  yaw += delta[0];
-  pitch = nextPitch;
+  setOrbit(yaw+delta[0],nextPitch);
   renderCamera();
 });
 el("reset").addEventListener("click",() => {
@@ -680,12 +715,34 @@ document.fonts.addEventListener("loadingdone",fitBarTicks);
 
 const refreshExportEstimate = setupExport({
   workerUrl,
-  readSettings,
+  readSettings:exportSettings,
   getDisplay:() => display,
-  getSpeed:() => speed,
+  isRangeValid:() => Boolean(filters[display.filter].rgb || readRange()),
+  getSpeed:settings => speed && JSON.stringify(speed.settings)===JSON.stringify(settings) ? speed : undefined,
   getForceCpu:() => forceCpu || cpuFallback,
 });
 
+// Native history restoration can silently overwrite individual fields after
+// begin(). Restore one coherent snapshot before rendering an uncached Back/Forward.
+for (const field of document.querySelectorAll("input, select")) field.autocomplete = "off";
+window.addEventListener("pagehide",() => {
+  const spp = el("spp");
+  const pocketPol = {
+    scene:exportSettings(),samples:validSampleCount(spp) ? spp.valueAsNumber : requested,
+    display,filterMemory,showColorbar:el("showColorbar").checked,
+  };
+  history.replaceState({...history.state,pocketPol},"");
+});
+const saved = performance.getEntriesByType("navigation")[0]?.type==="back_forward" && history.state?.pocketPol;
+if (saved) {
+  restoreScene(saved.scene);
+  el("spp").value = saved.samples;
+  display = saved.display;
+  filterMemory = saved.filterMemory;
+  el("showColorbar").checked = saved.showColorbar;
+  updateSlider("analyzer",display.angle);
+  syncChannelSwitches();
+}
 updateFilterOptions();
 setAnalyzer();
 begin();

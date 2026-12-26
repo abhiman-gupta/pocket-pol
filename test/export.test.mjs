@@ -4,7 +4,7 @@ import {displayDefaults} from "../web/display.mjs";
 import {setupExport} from "../web/export.mjs";
 import {defaultScene} from "../web/scene.mjs";
 
-function exportWindow(t,getSpeed = () => undefined) {
+function exportWindow(t,getSpeed = () => undefined,isRangeValid = () => true) {
   const elements = new Map();
   const workers = [];
   const downloads = [];
@@ -62,7 +62,7 @@ function exportWindow(t,getSpeed = () => undefined) {
     });
   }
   const refreshEstimate = setupExport({workerUrl:"worker.mjs",readSettings:() => ({...settings}),
-    getDisplay:() => display,getSpeed,getForceCpu:() => false});
+    getDisplay:() => display,isRangeValid,getSpeed,getForceCpu:() => false});
   return {get,workers,downloads,pendingPngs,display,settings,refreshEstimate};
 }
 
@@ -189,6 +189,28 @@ test("near-integer sample counts disable export even when the browser accepts th
   assert.equal(start.disabled,false);
   start.click();
   assert.equal(workers[0].lastMessage.samples,4);
+});
+
+test("an invalid scalar range blocks only the PNG and can be fixed without re-rendering",t => {
+  let valid = false;
+  const {get,workers,pendingPngs,downloads} = exportWindow(t,undefined,() => valid);
+  t.mock.method(globalThis,"setTimeout",callback => callback());
+  get("exportOpen").click();
+  assert.equal(get("exportRangeError").hidden,false);
+  get("exportStart").click();
+  workers[0].finish(2);
+  assert.equal(get("downloadPng").disabled,true);
+  get("downloadPng").click();
+  assert.equal(pendingPngs.length,0);
+  get("downloadStokes").click();
+  assert.deepEqual(downloads,["pocket-pol-2spp-stokes.zip"]);
+  get("exportClose").click();
+  valid = true;
+  get("exportOpen").click();
+  assert.equal(get("exportRangeError").hidden,true);
+  assert.equal(get("downloadPng").disabled,false);
+  get("downloadPng").click();
+  assert.equal(pendingPngs.length,1);
 });
 
 test("a PNG keeps its original name while another export starts",t => {

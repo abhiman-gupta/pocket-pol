@@ -1,9 +1,9 @@
 // Export window: re-renders the current scene at a higher sample count in its own worker,
 // then offers a PNG of the current view and the float32 Stokes channels, like Pollia's
 // Save Image and Save Channels.
-import {channelNames,displayPixels,filters} from "./display.mjs?v=61";
-import {exportChannels} from "./renderer.mjs?v=61";
-import {zipFiles} from "./files.mjs?v=61";
+import {channelNames,displayPixels,filters} from "./display.mjs?v=62";
+import {exportChannels} from "./renderer.mjs?v=62";
+import {zipFiles} from "./files.mjs?v=62";
 
 const el = id => document.getElementById(id);
 const sceneNames = {cornell:"Cornell Box"};
@@ -40,7 +40,7 @@ function describe(settings) {
     ["Max depth",String(settings.max_depth)],["Image",settings.size+" × "+settings.size+" · RGB Stokes"]];
 }
 
-export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForceCpu}) {
+export function setupExport({workerUrl,readSettings,getDisplay,isRangeValid,getSpeed,getForceCpu}) {
   const dialog = el("exportDialog");
   const canvas = el("exportCanvas");
   const context = canvas.getContext("2d",{alpha:false});
@@ -69,7 +69,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     if (timing?.samples && timing.backend===backend && (job.running || sameScene())) {
       return {backend,msPerSample:timing.ms/timing.samples};
     }
-    const viewer = getSpeed();
+    const viewer = getSpeed(job?.running ? job.settings : readSettings());
     return !backend || viewer?.backend===backend ? viewer : undefined;
   }
 
@@ -102,6 +102,9 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     start.disabled = Boolean(job?.stopping) || (!active && !validSampleCount(spp));
     for (const button of document.querySelectorAll("[data-export-spp]")) button.disabled = Boolean(active);
     el("exportDownloads").hidden = !job?.frame || active;
+    const validRange = isRangeValid();
+    el("exportRangeError").hidden = validRange;
+    el("downloadPng").disabled = !validRange;
     el("exportProgress").classList.toggle("active",Boolean(active));
     el("exportEmpty").hidden = Boolean(job?.frame);
     const badge = el("exportBadge");
@@ -240,6 +243,7 @@ export function setupExport({workerUrl,readSettings,getDisplay,getSpeed,getForce
     button.addEventListener("click",() => {spp.value = button.dataset.exportSpp; updateEstimate(); updateControls();});
   }
   el("downloadPng").addEventListener("click",() => {
+    if (!isRangeValid()) return;
     const display = getDisplay();
     const view = filters[display.filter].rgb ? "rgb" : channelNames[display.channel].toLowerCase();
     const name = baseName()+"-"+display.filter+"-"+view+".png";
